@@ -4,7 +4,7 @@ Your contacts of mycontact.monster over **CardDAV** and **LDAP**, served from yo
 a *proxy key*, syncs your end-to-end encrypted data like the app does, opens it here and answers your programs
 (Thunderbird, Apple Contacts, Evolution, DAVx⁵, mail programs, desk phones on this machine) on `127.0.0.1`. Our
 server never sees your contacts in plain text for this, and the proxy keeps serving its encrypted local copy when the
-service or the internet is down.
+service or the internet is down (for at most 30 days, see [Security](#security)).
 
 Read-only. Phase 1: this computer only, private accounts. Phase 2: [LAN mode](#lan-mode) with per-device passwords and
 TLS (self-signed, your own certificate files, or Let's Encrypt), [desk phone directories](#desk-phones). Not yet:
@@ -36,14 +36,18 @@ proxy.
 
 ## Run
 
-    java -jar monster-proxy-0.2.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
+    java -jar monster-proxy-0.3.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
 
-Then open the status page **http://127.0.0.1:8380/**, log in with user `monster` and the local password, paste the
-proxy key and choose the address books. The local password is made at the first start:
+Then open the status page **http://127.0.0.1:8380/**, log in with user `admin` and the admin password, paste the
+proxy key and choose the address books. Two passwords are made at the first start:
 
-    java -jar monster-proxy-0.2.0-all.jar password        # prints it (also in <state>/local-password)
+    java -jar monster-proxy-0.3.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
+    java -jar monster-proxy-0.3.0-all.jar password        # the local password for your programs (<state>/local-password)
 
-Your programs use the same user and password:
+The **local password only reads** contacts (CardDAV, LDAP, the desk phone files, from this computer); it never opens
+the status page, so a program that keeps it in its settings cannot change the key, the devices or the LAN settings.
+The **admin password** opens the status page only (it reads no contacts). Your programs use user `monster` and the
+local password:
 
 | | |
 |---|---|
@@ -52,9 +56,11 @@ Your programs use the same user and password:
 | Desk phones | `http://127.0.0.1:8380/dav/phonebook/yealink.xml`, `snom.xml`, `grandstream.xml` (see [Desk phones](#desk-phones)) |
 
 Options: `--state DIR`, `--port N` (HTTP, default 8380), `--ldap-port N` (default 3890, 0 = off), `--server URL`
-(default https://mycontact.monster). Other commands: `set-key` (reads the key from stdin, logs in, syncs), `sync`
-(once, prints what it has), `password`, `version`. Environment: `MONSTER_STATE_DIR`, `MONSTER_SERVER`,
-`MONSTER_PROXY_KEY` (taken at start; for Docker), `MONSTER_PROXY_PORT`, `MONSTER_PROXY_LDAP_PORT`.
+(default https://mycontact.monster), `--listen ADDRESS` (default 127.0.0.1; another address only with LAN mode on, or
+in a container, see [Docker](#docker)). Other commands: `set-key` (reads the key from stdin, logs in, syncs), `sync`
+(once, prints what it has), `password`, `page`, `version`. Environment: `MONSTER_STATE_DIR`, `MONSTER_SERVER`,
+`MONSTER_PROXY_KEY` (taken at start; for Docker), `MONSTER_PROXY_PORT`, `MONSTER_PROXY_LDAP_PORT`,
+`MONSTER_PROXY_LISTEN` (as `--listen`; both given: they must agree), `MONSTER_PROXY_CONTAINER`.
 
 It syncs at start, every 5 minutes, and right away when the server's live channel says something changed. The status
 page shows "as of <time>" and errors (a revoked key, the server not reachable: then it serves the local copy).
@@ -65,13 +71,17 @@ page shows "as of <time>" and errors (a revoked key, the server not reachable: t
 
     systemctl --user enable --now monster-proxy
 
+systemd makes the state folder (`StateDirectory=monster-proxy`, mode 0700) and tells the proxy
+(`MONSTER_STATE_DIR=%S/monster-proxy`, i.e. `~/.local/state/monster-proxy`); the commands then need the same folder,
+e.g. `monster-proxy page --state ~/.local/state/monster-proxy`.
+
 ### Linux package
 
 `sh packaging/deb.sh` builds a `.deb` with jpackage (bundled Java runtime, installs `/opt/monster-proxy/bin/monster-proxy`);
 it needs `dpkg-deb` and `fakeroot`. `TYPE=rpm sh packaging/deb.sh` builds an `.rpm` (needs `rpmbuild`). The command it
 runs:
 
-    jpackage --type deb --name monster-proxy --app-version 0.2.0 --input <dir with monster-proxy.jar> \
+    jpackage --type deb --name monster-proxy --app-version 0.3.0 --input <dir with monster-proxy.jar> \
       --main-jar monster-proxy.jar --main-class monster.mycontact.proxy.Main --install-dir /opt \
       --add-modules java.base,java.net.http,java.xml,java.logging,java.naming,java.security.sasl,java.management,jdk.httpserver,jdk.crypto.ec,jdk.unsupported,java.sql
 
@@ -80,17 +90,30 @@ runs:
 `TYPE=dmg sh packaging/deb.sh` (on a Mac) and `TYPE=msi sh packaging/deb.sh` (on Windows with Git Bash and the WiX
 Toolset 3) build installers with a bundled runtime. They are **not signed** yet (no Apple Developer account and no
 code-signing certificate so far): macOS and Windows warn before installing them. The public repository's release
-workflow (`.github/workflows/release.yml`) builds the jar, the `.deb`, the `.dmg` and the `.msi` on a tag `v<version>`
-and attaches them with checksums to a GitHub release.
+workflow (`.github/workflows/release.yml`) builds them on a tag `v<version>` and attaches them to a GitHub release:
+`monster-proxy-<v>-all.jar`, the `.deb`, `monster-proxy-<v>-macos-arm64.dmg` and `monster-proxy-<v>-macos-x86_64.dmg`,
+the `.msi`, and `SHA256SUMS`. Each file has a build provenance attestation; check one with
+
+    gh attestation verify <file> -R gongsearch/monster-proxy
 
 ### Docker
 
-    sh docker/build.sh                                    # builds monster-proxy:0.2.0 locally
-    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.2.0
+    sh docker/build.sh                                    # builds monster-proxy:0.3.0 locally
+    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.3.0
 
-With `--network host` it listens on the host's 127.0.0.1. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.0
--p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890` (publish on 127.0.0.1 only). The password:
-`docker exec monster-proxy java -jar /opt/monster-proxy/monster-proxy.jar password`.
+With `--network host` it listens on the host's 127.0.0.1 (nothing else to set). Without host networking (bridged), opt
+in to container mode and publish the ports on 127.0.0.1 only:
+
+    docker run -d --name monster-proxy -v monster-proxy:/data -e MONSTER_PROXY_LISTEN=0.0.0.0 -e MONSTER_PROXY_CONTAINER=1 \
+      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.3.0
+
+Then the host's clients reach the proxy from the container's default gateway; that address (and only that one, read
+from the container's routing table at start) counts as "this computer" for the status page and the local password,
+and only while LAN mode is off. The start output says so. Never set `MONSTER_PROXY_CONTAINER` with host networking or
+outside a container: there the default gateway is your router. Without it, a non-loopback listen address is refused
+unless LAN mode is on (then clients from elsewhere need a device password). The passwords:
+`docker exec monster-proxy java -jar /opt/monster-proxy/monster-proxy.jar page` (status page) and `… password`
+(programs).
 
 ## LAN mode
 
@@ -102,7 +125,8 @@ For desk phones and other computers in your network. Switch it on on the status 
 - **A password per device.** Status page → Devices → *Add a device*: its password is shown once (user `monster`).
   Revoke one there and only that device is locked out. Headless: `device-add <name>`, `devices`, `device-revoke <id>`
   (they work on a running proxy). The **local password works from this computer only**, never from the LAN, and the
-  **status page is reachable from this computer only** (`http://127.0.0.1:8380/`; from elsewhere use an SSH tunnel).
+  **status page is reachable from this computer only** (`http://127.0.0.1:8380/`, user `admin` and the admin password;
+  from elsewhere use an SSH tunnel).
   Device passwords are random (about 115 bits) and stored only as `HMAC-SHA256("monster-proxy:device", password)` in
   `devices.json` (0600); a slow hash would add nothing against guessing such passwords and only cost time on every
   request.
@@ -120,10 +144,20 @@ For desk phones and other computers in your network. Switch it on on the status 
     `contacts.example.com`), a contact address (optional), and Let's Encrypt, its staging, or another ACME directory
     URL. Proved by **DNS-01 through RFC 2136** (a dynamic update of `_acme-challenge.<domain>` signed with a TSIG key:
     DNS server, zone, key name, algorithm, secret; works with BIND, Knot, PowerDNS and DNS hosts that offer RFC 2136),
-    the right choice in a LAN, since nothing needs to be reachable from the internet. **HTTP-01** only if port 80 of
+    the right choice in a LAN, since nothing needs to be reachable from the internet. The proxy adds its TXT value and
+    afterwards deletes only that value. Use hmac-sha256 (or sha512); the page warns about hmac-md5 and hmac-sha1.
+    Limit the key to that one name, e.g. in BIND:
+
+        key "acme-key" { algorithm hmac-sha256; secret "<tsig-keygen -a hmac-sha256 acme-key>"; };
+        zone "example.com" {
+            type primary; file "example.com.zone";
+            update-policy { grant acme-key name _acme-challenge.contacts.example.com. TXT; };
+        };
+ **HTTP-01** only if port 80 of
     the domain reaches this computer from the internet (the proxy answers the challenge on the port you give, e.g. 8088
     with your router forwarding 80 to it). Renewed 30 days before expiry (checked daily) and swapped in without a
-    restart; errors show on the page, and until a certificate exists the self-signed one is served. Kept in the state
+    restart; errors show on the page, and until a certificate exists the self-signed one is served. With fewer than 7
+    days left (or expired) the page warns and the renewal is tried every 6 hours. Kept in the state
     folder: `acme-account.pem` (the ACME account key), `acme-cert.pem`, `acme-key.pem`, `acme-tsig-secret` (all 0600;
     the TSIG secret is never shown again).
 - In a Docker container LAN mode needs host networking (`--network host`), so the proxy sees the clients' addresses.
@@ -166,14 +200,20 @@ or `MONSTER_API_KEY`); one state folder per instance, in one mode.
   to `<bridge>/webhook` (reached through your reverse proxy) and its secret as `MONSTER_WEBHOOK_SECRET` or on the
   status page; calls are checked as PROTOCOL.md §9 says (signature, at most 10 minutes old). Each pull is metered as
   the library's.
-- **Errors** (key revoked, credit used up, server not reachable) show on the status page; CardDAV, LDAP and
-  `GET /customers` keep serving the last state. The copy is sealed (`company-copy.sealed`) with a key derived from the
-  API key.
+- **Errors** (key revoked, credit used up, server not reachable) show on the status page. A **revoked key** (401
+  invalid_key, also when the company is no longer registered) deletes the copy at once: CardDAV and LDAP serve nothing,
+  and the bridge's `GET /customers` no longer answers with the last pull. Otherwise (credit used up, server not
+  reachable) the last state is served for at most **7 days** after the last pull that worked (the business terms ask
+  for a pull at least every 7 days, and removed or withdrawn data must go): the page shows the copy's age and the day
+  it goes; then the copy is deleted and nothing is served until a pull works. A customer whose data cannot be read
+  right now keeps their last state with only the fields still asked, for at most 30 days. The copy is sealed
+  (`company-copy.sealed`) with a key derived from the API key. A webhook call is taken once (a replay of the same
+  signed call is refused, also after a restart: `webhook-seen.json`).
 
 From the bridge image: stop it, copy its volume into the proxy's state folder (or mount it as `/data`), and start the
 proxy with the same env file (`MONSTER_API_KEY`, `MONSTER_BRIDGE_TOKEN`, `MONSTER_URL`):
 
-    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.2.0
+    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.3.0
 
 Your systems keep calling the same endpoints with the same token. (Both images run as the user `monster` and keep
 the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.0 -p 127.0.0.1:8080:8080
@@ -181,26 +221,46 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
 
 ## Security
 
-- **Keys.** The proxy key is kept in the state folder (directory 0700, files 0600; OS keychains later). It derives
+- **Keys.** The proxy key is kept as a plain file (`proxy-key`, 0600) in the state folder, next to the sealed copy,
+  until OS keychains come: whoever reads the state folder (a backup of it, another account with root) can open the
+  copy and read your contacts with the key. Keep backups of the state folder as private as the key, or leave the
+  folder out of them (a new key and a fresh sync restore everything). It derives
   `auth = HMAC(secret, "monster-pkey:auth")` (sent at login) and `wrap = HMAC(secret, "monster-pkey:wrap")` (opens your
   account key locally); the secret itself never leaves this machine.
 - **Local copy.** `copy.sealed` holds the last sync, sealed (AES-GCM, as the rest of mycontact.monster) with
-  `HMAC(secret, "monster-pkey:local")`. "Forget the key" on the status page deletes key and copy.
+  `HMAC(secret, "monster-pkey:local")`. It is served while the server cannot be reached, for at most **30 days** after
+  the last sync that worked (a contact who stops sharing must not stay readable here for ever; 30 days bridge holidays
+  and long outages, and match the business terms' deletion period); the status page shows its age and, after a day,
+  the day it goes. Then it is deleted and nothing is served until a sync works. A **revoked key** deletes it at once.
+  A contact that cannot be read right now keeps its last state for at most 30 days. Removed contacts' ids leave the
+  sync-collection records (tombstones) after 30 days. "Forget the key" on the status page deletes the key, the copy,
+  the learnt keys, the rollback marks, the chosen address books and the local password (a new one is made).
+- **State folder.** At start an existing state folder must belong to your user and must not be writable by others
+  (else the proxy refuses to start); if it was readable by others it is made 0700 and a warning is printed.
 - **Checks as in the app.** The decryption, signature and key-pin checks are the app's own code. Pins the account's
-  list does not have yet are kept by the proxy, so a key the server swaps later is refused. The rollback mark of the
-  connection list (`list-marks.json`) refuses an older list than the proxy has seen.
-- **Local access.** Without LAN mode everything listens on 127.0.0.1 and needs the local password (other users of the
-  computer reach 127.0.0.1 too). Requests must name this computer in the Host header (127.0.0.1, localhost; in LAN mode
+  list does not have yet are kept by the proxy, so a key the server swaps later is refused; so are the mailboxes it
+  once saw with an owner-signed key (an unsigned "converted" key is refused for them from then on; the app records
+  this in the list, which a read-only key cannot write). Both are kept in `trust.sealed`, apart from the copy; if that
+  file does not open, syncing stops (fails closed) and the page says so, until you forget the key and set it again. A
+  damaged copy is made anew (the page says so). The rollback mark of the connection list (`list-marks.json`) refuses
+  an older list than the proxy has seen.
+- **Local access.** Without LAN mode everything listens on 127.0.0.1 and needs a password (other users of the
+  computer reach 127.0.0.1 too): the local password to read, the admin password for the status page. Requests must name this computer in the Host header (127.0.0.1, localhost; in LAN mode
   also its LAN addresses and names and the names set on the status page; against DNS rebinding), and the status page's
-  forms carry a token and are refused from other origins (CSRF). Failed logins are limited per client address (20 a
-  minute; IPv6 per /64), HTTP and LDAP together.
+  forms carry a token and are refused from other origins (CSRF); messages on the page come from the proxy only. Failed
+  logins are limited per client address (20 a minute; IPv6 per /64), HTTP and LDAP together, except from this
+  computer (other users there cannot lock you out; the passwords are random, about 115 bits).
+- **Connections.** A request's headers and body must arrive within 10 seconds; at most 16 requests at a time per
+  client address (64 from this computer) and 400 connections in all. LDAP: 16 connections per address (64 from this
+  computer); one that does not bind within 10 seconds is closed, a bound one after 10 idle minutes. Answers of the
+  server are read up to 64 MiB (a photo up to its maximum).
 - **LAN.** The status page and the local password only from this computer; LAN clients with their own device
   passwords, over HTTPS/LDAPS unless plain is switched on (see [LAN mode](#lan-mode)).
 
 ## Build from source
 
 In the app repository: `sh ./gradlew :monster-proxy:test :monster-proxy:fatJar`
-(`monster-proxy/build/libs/monster-proxy-0.2.0-all.jar`). In the public repository: `./gradlew build`.
+(`monster-proxy/build/libs/monster-proxy-0.3.0-all.jar`). In the public repository: `./gradlew build`.
 
 The proxy is built on the company library [monster-business](https://github.com/gongsearch/monster-business)
 (the app's shared e2e code, the rollback marks) plus the app's own-contact files (`e2e/Own.kt`, `e2e/Vcard.kt`,

@@ -12,12 +12,23 @@ import java.util.concurrent.TimeUnit
 /**
  * The proxy's state and its syncs: the key, the session, the current snapshot (from the local copy at start, then from
  * each sync), the sync tokens. Syncs at start, every [interval] ms, and soon after the live channel says something
- * changed; one at a time. Without the network it keeps serving its copy ("as of" its time).
+ * changed; one at a time. Without the network it keeps serving its copy ("as of" its time), but not for ever:
+ *
+ * - the key revoked (401 invalid_key): the copy is deleted at once and nothing is served (the account withdrew this
+ *   proxy's access; contacts must not stay readable here);
+ * - no sync for [MAX_AGE] (30 days): the copy is deleted and nothing is served until a sync works again. A contact who
+ *   stops sharing is gone with the next sync; 30 days bound how long they stay readable here when the proxy cannot
+ *   sync (the business terms' deletion period, clause 3, is 30 days too), while bridging holidays and longer outages.
  */
 class Proxy(val state: State, val serverUrl: String, private val interval: Long = 5 * 60_000L,
-            private val companyOptions: CompanyMode.Options = CompanyMode.Options()) {
+            private val companyOptions: CompanyMode.Options = CompanyMode.Options(), private val clock: () -> Long = System::currentTimeMillis) {
 
-    class Status(val at: Long?, val error: String?, val syncing: Boolean, val live: Boolean, val keyId: String?, val userId: String?)
+    /**
+     * For the status page: [at] the copy's time, [notice] why nothing (or less) is served (a revoked key, an expired
+     * or damaged copy), [expires] when the copy is deleted unless a sync works before.
+     */
+    class Status(val at: Long?, val error: String?, val syncing: Boolean, val live: Boolean, val keyId: String?, val userId: String?,
+                 val notice: String? = null, val expires: Long? = null)
 
     @Volatile var copy: State.Copy? = null
         private set
@@ -28,6 +39,12 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var stopped = false
     @Volatile private var started = false
+    /** What the proxy learnt (pins, signed mailboxes); [trustProblem] if its file does not open (syncs stop). */
+    @Volatile private var trust: State.Trust? = null
+    @Volatile private var trustProblem: String? = null
+    /** Why the copy was deleted (revoked, expired), until a sync works again. */
+    @Volatile private var dropped: String? = null
+    @Volatile private var liveSince = 0L
 
     /**
      * Company mode (local-proxy-draft.md §7a, CompanyMode): set when the key is a company API key (mcm_…). Then what
@@ -54,16 +71,60 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
                 val k = ProxyKey.parse(text)
                 key = k
                 copy = state.loadCopy(k)
+                loadTrust(k)
+                expireIfOld()
             } catch (e: Exception) {
                 lastError = "The stored proxy key is not valid: ${e.message}"
             }
         }
     }
 
-    /** What CardDAV and LDAP serve now. */
-    fun view(): CardDav.View = company?.view() ?: copy.let { CardDav.View(it?.snapshot, it?.log, state.chosenBooks()) }
+    /** The learnt keys; from an older version's copy if there is no trust file yet. A damaged file stops the syncs. */
+    private fun loadTrust(k: ProxyKey) {
+        try {
+            trust = state.loadTrust(k) ?: copy?.snapshot?.let { State.Trust(it.userId, it.pins, emptySet()) }
+            trustProblem = null
+        } catch (e: State.TrustDamaged) {
+            trust = null
+            trustProblem = e.message
+        }
+    }
 
-    fun status() = company?.proxyStatus() ?: Status(copy?.snapshot?.at, lastError, syncing, socket != null, key?.id, copy?.snapshot?.userId)
+    /** The copy is too old (no sync for [MAX_AGE]): true. Then nothing is served. */
+    private fun expired(c: State.Copy?) = c != null && clock() - c.snapshot.at > MAX_AGE
+
+    /** What CardDAV and LDAP serve now: the copy, unless it is too old. */
+    fun view(): CardDav.View = company?.view() ?: copy.let { c ->
+        if (c == null || expired(c)) CardDav.View(null, null, state.chosenBooks()) else CardDav.View(c.snapshot, c.log, state.chosenBooks())
+    }
+
+    fun status(): Status {
+        company?.let { return it.proxyStatus() }
+        val c = copy?.takeIf { !expired(it) }
+        val notice = trustProblem ?: dropped ?: state.copyProblem.takeIf { c == null }
+        return Status(c?.snapshot?.at, lastError, syncing, socket != null, key?.id, c?.snapshot?.userId, notice, c?.let { it.snapshot.at + MAX_AGE })
+    }
+
+    /** Deletes the copy if it is too old (no sync for [MAX_AGE]); the time a sync worked last is shown. */
+    private fun expireIfOld() {
+        val c = copy ?: return
+        if (!expired(c)) return
+        copy = null
+        state.deleteCopy()
+        dropped = "No sync since ${day(c.snapshot.at)} (more than ${MAX_AGE / 86_400_000L} days): the local copy was deleted and nothing is served " +
+            "until a sync works again."
+        Log.w(TAG, dropped!!)
+    }
+
+    /** The key was revoked (or the account is gone): the copy goes at once, nothing is served. */
+    private fun dropRevoked() {
+        if (copy == null && dropped != null) return
+        copy = null
+        state.deleteCopy()
+        dropped = "The proxy key no longer works (revoked, or the account is gone): the local copy was deleted and nothing is served. " +
+            "Make a new key in the app or on the web (Settings → Local proxies) and paste it here."
+        Log.w(TAG, dropped!!)
+    }
 
     fun hasKey() = key != null || company?.hasKey() == true
 
@@ -99,7 +160,11 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
             val a = try {
                 Account.login(k, Server(serverUrl))
             } catch (e: ApiException) {
-                throw IllegalArgumentException(if (e.status == 401) "The server does not know this proxy key (revoked, or a typo)." else "The server refused the login (${e.status} ${e.code ?: ""}).")
+                throw IllegalArgumentException(when {
+                    e.status == 401 && e.code == "key_outdated" -> "This proxy key is of an older kind and logs in no more. Make a new one in the app or the web (Settings → Local proxies)."
+                    e.status == 401 -> "The server does not know this proxy key (revoked, or a typo)."
+                    else -> "The server refused the login (${e.status} ${e.code ?: ""})."
+                })
             }
             val before = copy
             account?.logout()
@@ -110,9 +175,20 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
                 state.chooseBooks(null)
                 copy = null
             }
+            // what the proxy learnt belongs to the account: kept for the same one (sealed anew), else started anew. A
+            // damaged trust file stays as it is (syncs stay stopped) until the key is forgotten.
+            val t = trust
+            if (trustProblem == null) {
+                if (t != null && t.userId != a.userId) {
+                    state.deleteTrust()
+                    trust = null
+                }
+                trust?.let { state.saveTrust(k, it) }
+            }
             key = k
             account = a
             lastError = null
+            dropped = null
             // a new key opens the copy anew (sealed with the old key's local key)
             copy?.let { state.saveCopy(k, it) }
         }
@@ -133,8 +209,13 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
             account = null
             key = null
             copy = null
+            trust = null
+            trustProblem = null
+            dropped = null
             state.deleteProxyKey()
             state.deleteCopy()
+            state.forgetAccount(privateMode = true)
+            state.copyProblem = null
             lastError = null
         }
     }
@@ -160,29 +241,44 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
         }
     }
 
-    /** One sync now (the caller's thread). Errors are kept for the status page; the copy stays as it was. */
+    /**
+     * One sync now (the caller's thread). Errors are kept for the status page; the copy stays as it was, unless the key
+     * was revoked (deleted) or the copy is too old (deleted).
+     */
     fun sync() {
         company?.let { return it.pull() }
         synchronized(lock) {
             val k = key ?: return
             syncing = true
             try {
-                val snapshot = withAccount(k) { a -> Syncer.sync(a.ctx, a.blobs, copy?.snapshot) }
-                val log = copy?.log?.takeIf { copy?.snapshot?.userId == snapshot.userId } ?: ChangeLog.fresh()
-                log.advance(snapshot)
+                trustProblem?.let { throw State.TrustDamaged(it) }
+                val before = copy?.takeIf { !expired(it) }
+                val snapshot = withAccount(k) { a -> Syncer.sync(a.ctx, a.blobs, before?.snapshot, clock(), trust) }
+                val log = before?.log?.takeIf { before.snapshot.userId == snapshot.userId } ?: ChangeLog.fresh()
+                log.advance(snapshot, clock())
                 val next = State.Copy(snapshot, log)
+                // what it learnt first (fails closed if it cannot be kept), then the copy
+                val learnt = State.Trust(snapshot.userId, snapshot.pins, snapshot.signed)
+                state.saveTrust(k, learnt)
+                trust = learnt
                 copy = next
                 state.saveCopy(k, next)
+                state.copyProblem = null
                 lastError = null
+                dropped = null
                 ensureLive()
             } catch (e: Exception) {
                 lastError = describe(e)
+                if (revoked(e)) dropRevoked() else expireIfOld()
                 throw e
             } finally {
                 syncing = false
             }
         }
     }
+
+    /** The server says the key is gone (revoked, the account deleted), not just the session. */
+    private fun revoked(e: Exception) = e is ApiException && e.status == 401 && (e.code == "invalid_key" || e.code == "key_revoked")
 
     /** Runs with a session; a session that ended (401) is opened again once. */
     private fun <T> withAccount(k: ProxyKey, action: (Account) -> T): T {
@@ -202,11 +298,15 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
     }
 
     private fun describe(e: Exception): String = when {
-        e is ApiException && e.status == 401 && e.code == "invalid_key" -> "The proxy key was revoked or is wrong. Make a new one in the app or the web (Settings → Local proxies)."
+        e is State.TrustDamaged -> e.message ?: "The proxy's learnt keys do not open."
+        revoked(e) -> "The proxy key was revoked or is wrong. Make a new one in the app or the web (Settings → Local proxies)."
+        e is ApiException && e.status == 401 && e.code == "key_outdated" -> "This proxy key is of an older kind and logs in no more. Make a new one in the app or the web (Settings → Local proxies)."
         e is ApiException && e.status == 403 -> "The server refused a request (${e.code ?: "403"}). Is this a proxy key?"
         e is ApiException && e.code == "list_rollback" -> "The server handed out an older connection list than this proxy has seen; not taken (rollback protection)."
         e is ApiException -> "The server answered ${e.status} ${e.code ?: ""}".trim()
-        e is java.io.IOException -> "The server cannot be reached (${e.message ?: e.javaClass.simpleName}); serving the local copy."
+        e is Server.TooLarge -> e.message!!
+        e is java.io.IOException -> "The server cannot be reached (${e.message ?: e.javaClass.simpleName}); serving the local copy" +
+            (copy?.let { " of ${day(it.snapshot.at)} until ${day(it.snapshot.at + MAX_AGE)}" } ?: "") + "."
         else -> e.message ?: e.toString()
     }
 
@@ -218,7 +318,6 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
         val gen = ++liveGen
         try {
             socket = a.server.live(onMessage = { type ->
-                liveRetry = 5_000L
                 when (type) {
                     "sync", "request", "delegate" -> syncSoon()
                     "session" -> syncSoon(0) // the sessions were ended: the next sync logs in again if this one ended too
@@ -226,6 +325,9 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
             }, onClosed = { _ ->
                 if (gen != liveGen) return@live // closed on purpose (a new login)
                 socket = null
+                // the back-off starts again only after a connection that stayed up a while (a server that accepts and
+                // drops at once, or sends a message and drops, is not asked every 5 seconds)
+                if (System.currentTimeMillis() - liveSince > STABLE) liveRetry = 5_000L
                 if (!stopped && key != null) {
                     // connected again later (a sync does it too); backing off while it keeps failing
                     val wait = liveRetry
@@ -233,6 +335,7 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
                     runCatching { scheduler.schedule({ synchronized(lock) { ensureLive() } }, wait, TimeUnit.MILLISECONDS) }
                 }
             })
+            liveSince = System.currentTimeMillis()
         } catch (e: Exception) {
             Log.i(TAG, "The live channel is not open (the proxy syncs every few minutes): ${e.message}")
         }
@@ -248,6 +351,13 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
     companion object {
         private const val TAG = "monster-proxy"
         const val SERVER = "https://mycontact.monster"
+        /** A copy without a sync for this long is deleted (private mode; see the class comment). */
+        const val MAX_AGE = 30L * 86_400_000L
+        /** A live connection up this long counts as working (the retry starts at 5 seconds again). */
+        private const val STABLE = 60_000L
+
+        fun day(ms: Long): String = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault())
+            .format(java.time.Instant.ofEpochMilli(ms))
 
         // the team account and its key, built in as in the app and monster-business (production only)
         private const val TEAM_ACCOUNT = "7c5eae96-5fb7-4b85-b9b3-fccc42dd744f"

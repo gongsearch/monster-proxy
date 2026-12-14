@@ -1,8 +1,16 @@
 # The release of monster-proxy (the public repository; export.sh copies this file to .github/workflows/release.yml).
-# On a tag v<version> (the version in build.gradle): tests, the fat jar and the .deb (Linux), an unsigned .dmg (macOS)
-# and an unsigned .msi (Windows), all attached to a GitHub release of that tag. jpackage builds each installer only on
-# its own system, hence three runners. Unsigned: macOS (Gatekeeper) and Windows (SmartScreen) warn until there are an
-# Apple Developer account and a code-signing certificate (local-proxy-draft.md §6); signing steps go in here then.
+# On a tag v<version> (the version in build.gradle): tests, the fat jar and the .deb (Linux), unsigned .dmg files
+# (macOS, arm64 and x86_64) and an unsigned .msi (Windows), all attached to a GitHub release of that tag, with
+# SHA256SUMS and a build provenance attestation (gh attestation verify <file> --repo <owner>/monster-proxy). jpackage
+# builds each installer only on its own system, hence one runner per system. Unsigned: macOS (Gatekeeper) and Windows
+# (SmartScreen) warn until there are an Apple Developer account and a code-signing certificate (local-proxy-draft.md
+# §6); signing steps go in here then.
+#
+# Supply chain: actions are pinned by commit (the release in the comment); to update one, take the commit of the new
+# release's tag: gh api repos/<owner>/<action>/git/ref/tags/<tag> (for "type": "tag", an annotated tag, follow it with
+# gh api repos/<owner>/<action>/git/tags/<sha> to the commit). The Gradle wrapper is validated, its distribution
+# checked against distributionSha256Sum, and every dependency against gradle/verification-metadata.xml. WiX is
+# downloaded from its GitHub release and checked against a fixed SHA-256.
 name: release
 
 on:
@@ -16,8 +24,13 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Gradle wrapper jar is the one Gradle published (gradle/check-wrapper.sh)
+        shell: bash
+        run: sh gradle/check-wrapper.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: '21' }
       - name: The tag matches the version
         run: |
@@ -34,49 +47,74 @@ jobs:
           mkdir out
           cp build/libs/monster-proxy-*-all.jar build/dist/*.deb out/
           (cd out && sha256sum * > SHA256SUMS-linux)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: linux, path: out/* }
 
   macos:
-    runs-on: macos-14
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Gradle wrapper jar is the one Gradle published (gradle/check-wrapper.sh)
+        shell: bash
+        run: sh gradle/check-wrapper.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: '21' }
       - name: The .dmg (unsigned)
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
+          test "$(uname -m)" = "$ARCH" || { echo "runner is $(uname -m), expected $ARCH"; exit 1; }
           sh ./gradlew --no-daemon fatJar
           SKIP_BUILD=1 TYPE=dmg sh packaging/deb.sh
           mkdir out
           cp build/dist/*.dmg out/
           # named for the real version (the package itself carries 1.x while the version starts with 0, see deb.sh)
           v=$(sed -n "s/^version = '\(.*\)'/\1/p" build.gradle)
-          (cd out && for f in *.dmg; do mv "$f" "monster-proxy-$v-macos-$(uname -m).dmg"; done && shasum -a 256 * > SHA256SUMS-macos)
-      - uses: actions/upload-artifact@v4
-        with: { name: macos, path: out/* }
+          (cd out && for f in *.dmg; do mv "$f" "monster-proxy-$v-macos-$ARCH.dmg"; done && shasum -a 256 * > "SHA256SUMS-macos-$ARCH")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'macos-${{ matrix.arch }}', path: out/* }
 
   windows:
     runs-on: windows-2022
     defaults:
       run: { shell: bash }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Gradle wrapper jar is the one Gradle published (gradle/check-wrapper.sh)
+        shell: bash
+        run: sh gradle/check-wrapper.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: '21' }
-      - name: WiX Toolset 3 (jpackage of Java 21 makes .msi with it)
+      # WiX Toolset 3.14.1 (jpackage of Java 21 makes .msi with WiX 3), from its GitHub release, checked by SHA-256
+      # (the same release's wix314.exe has the checksum Chocolatey's wixtoolset 3.14.1 package verifies, 6bf6d03d…)
+      - name: WiX Toolset 3.14.1
+        shell: pwsh
         run: |
-          if ! command -v candle.exe >/dev/null; then
-            choco install wixtoolset --version 3.14.1 -y --no-progress
-            echo "C:/Program Files (x86)/WiX Toolset v3.14/bin" >> "$GITHUB_PATH"
-          fi
+          $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') { throw "wix314-binaries.zip: unexpected SHA-256 $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP 'wix3'
+          Expand-Archive -Path $zip -DestinationPath $dir
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: The .msi (unsigned)
         run: |
+          command -v candle.exe
           sh ./gradlew --no-daemon fatJar
           SKIP_BUILD=1 TYPE=msi sh packaging/deb.sh
           mkdir out
           cp build/dist/*.msi out/
           (cd out && sha256sum * > SHA256SUMS-windows)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows, path: out/* }
 
   release:
@@ -84,13 +122,21 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: |
+          cat dist/SHA256SUMS-* > dist/SHA256SUMS && rm dist/SHA256SUMS-*
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
       - name: The GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cat dist/SHA256SUMS-* > dist/SHA256SUMS && rm dist/SHA256SUMS-*
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "monster-proxy ${GITHUB_REF_NAME#v}" \
-            --notes "The jar (Java 17+), the Linux package (.deb) and unsigned installers for macOS (.dmg) and Windows (.msi); checksums in SHA256SUMS. The macOS and Windows installers are not signed yet: the systems warn before installing them."
+            --notes "The jar (Java 17+), the Linux package (.deb) and unsigned installers for macOS (.dmg, arm64 and x86_64) and Windows (.msi); checksums in SHA256SUMS; build provenance: gh attestation verify <file> --repo $GITHUB_REPOSITORY. The macOS and Windows installers are not signed yet: the systems warn before installing them."

@@ -94,6 +94,7 @@ class TestDns(port: Int, private val keyName: String, private val secret: String
                 when (u.dClass) {
                     DClass.ANY -> txt.remove(u.name)
                     DClass.IN -> txt.merge(u.name, (u as TXTRecord).strings) { a, b -> a + b }
+                    DClass.NONE -> txt.computeIfPresent(u.name) { _, v -> (v - (u as TXTRecord).strings.toSet()).ifEmpty { null } }
                 }
             }
             updates.incrementAndGet()

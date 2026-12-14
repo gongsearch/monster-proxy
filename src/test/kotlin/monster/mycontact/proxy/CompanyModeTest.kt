@@ -196,8 +196,12 @@ class CompanyModeTest {
         val sig = Kdf.hmacSha256(secret.toByteArray(), body).joinToString("") { "%02x".format(it) }
         assertEquals(202, call("$base/webhook", null, post = true, body = body, signature = sig).first)
         waitFor { card(c.view(), CompanyCards.cardName(world.bob.id)) == null }
+        // the same call again (a replay): refused, also after a restart
+        assertEquals(409, call("$base/webhook", null, post = true, body = body, signature = sig).first)
+        assertFalse(company(webhook = secret).firstTime(sig))
+        mode = c
 
-        // the key revoked: the error is shown, the last copy still served
+        // the key revoked: the error is shown, the copy deleted, nothing served (not GET /customers either)
         world.revoked = true
         try {
             c.pull()
@@ -205,9 +209,21 @@ class CompanyModeTest {
         } catch (_: Exception) {
         }
         assertTrue(c.status().error!!.contains("revoked"))
-        assertNotNull(card(c.view(), CompanyCards.cardName(world.anna.id)))
+        assertTrue(c.status().notice!!.contains("deleted"))
+        assertNull(c.view().snapshot)
+        assertFalse(File(dir, "state/${CompanyMode.COPY}").exists())
+        waitFor { runCatching { call("$base/customers", TOKEN).first }.getOrDefault(0) == 401 }
+    }
 
-        // the server gone: the same
+    @Test
+    fun outageAndMaximumAge() {
+        var now = System.currentTimeMillis()
+        val state = State(File(dir, "state"))
+        ListMarks.store = state.marks
+        val c = CompanyMode(state, world.url, CompanyMode.Options(0, "127.0.0.1", null, TOKEN, null)) { now }.also { mode = it }
+        c.setKey(world.keyText)
+        c.pull()
+        // the server gone: the last copy is served, with the date it goes
         world.close()
         try {
             c.pull()
@@ -215,7 +231,39 @@ class CompanyModeTest {
         } catch (_: Exception) {
         }
         assertTrue(c.status().error!!.contains("cannot be reached"))
+        assertTrue(c.status().error!!.contains("until"))
         assertNotNull(card(c.view(), CompanyCards.cardName(world.anna.id)))
+        assertNotNull(StatusPage.ageWarning(now - 2 * 86_400_000L, now + 1, "pull", now))
+        // 7 days without a pull: nothing served, and at the next failed pull the copy is deleted
+        now += CompanyMode.MAX_AGE + 1
+        assertNull(c.view().snapshot)
+        try {
+            c.pull()
+        } catch (_: Exception) {
+        }
+        assertFalse(File(dir, "state/${CompanyMode.COPY}").exists())
+        assertTrue(c.status().notice!!.contains("No pull since"))
+    }
+
+    @Test
+    fun keptCustomerIsRefilteredAndCapped() {
+        val contact = JSONObject().put("n", JSONObject().put("g", "Anna").put("f", "S"))
+            .put("m", JSONArray().put(JSONObject().put("id", "m1").put("a", "a@example.org")))
+            .put("p", JSONArray().put(JSONObject().put("id", "p1").put("n", "1")))
+        fun pull(c: JSONObject?, fields: List<Field>) = monster.mycontact.business.Pull("2026-12-14T00:00:00Z",
+            listOf(monster.mycontact.business.Customer("u-1", null, "rq-1", "K", fields, c)), emptyList())
+        val all = listOf(Field("name", "n", 0, "ok", 0), Field("mail", "m1", 0, "ok", 0), Field("phone", "p1", 0, "ok", 0))
+        val t0 = 1_000_000L
+        val first = CompanyCards.snapshot(pull(contact, all), null, "co", "Co", false, t0)
+        assertTrue(first.cards.single().contact.has("p"))
+        // unreadable, and the phone no longer asked: kept without it
+        val second = CompanyCards.snapshot(pull(null, all.take(2)), first, "co", "Co", false, t0 + 1000)
+        assertFalse(second.cards.single().contact.has("p"))
+        assertTrue(second.cards.single().contact.has("m"))
+        assertEquals(t0 + 1000, second.kept[CompanyCards.cardName("u-1")])
+        // still unreadable after 30 days: gone
+        val third = CompanyCards.snapshot(pull(null, all), second, "co", "Co", false, t0 + 1000 + Snapshot.KEEP_UNREADABLE)
+        assertTrue(third.cards.isEmpty())
     }
 
     @Test

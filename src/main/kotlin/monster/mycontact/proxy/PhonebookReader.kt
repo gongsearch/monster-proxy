@@ -27,6 +27,15 @@ object PhonebookReader {
 
     private fun s(v: Any?): String = if (v == null || v == JSONObject.NULL) "" else v.toString()
 
+    /** As the app's Phonebooks.cleanName: control characters out, trimmed, at most 64 characters; else null. */
+    fun cleanName(value: Any?, max: Int = MAX_NAME): String? {
+        val t = (value as? String)?.replace(CONTROL, "")?.trim() ?: return null
+        return if (t.isEmpty() || t.length > max) null else t
+    }
+
+    private const val MAX_NAME = 64
+    private val CONTROL = Regex("[\\u0000-\\u001f\\u007f-\\u009f]")
+
     /** The active phonebooks of the list, opened; one that does not open is left out (logged). */
     fun read(c: Ctx, list: JSONObject): List<Book> {
         val active = Lists.arr(list, "pb").filter { it.optString("st") == "active" }
@@ -46,7 +55,7 @@ object PhonebookReader {
                         null // sealed with an older key, until its member is present again
                     }
                 }
-                out.add(Book(id, opened.settings.optString("n").ifEmpty { "Phonebook" }, merged(opened.settings, parts)))
+                out.add(Book(id, cleanName(opened.settings.opt("n")) ?: "Phonebook", merged(opened.settings, parts)))
             } catch (e: Exception) {
                 Log.w(TAG, "A phonebook does not open", e)
             }
@@ -55,6 +64,17 @@ object PhonebookReader {
     }
 
     private class Opened(val key: ByteArray, val settings: JSONObject)
+
+    /**
+     * The members of the settings that count as signers of my key (as the app's Phonebooks.signerCandidates): managers I know, i.e.
+     * in entry.mk (the managers my list saw), the one who invited me (entry.by), or me. An entry without mk does not
+     * let any member the server names as manager sign (security review of the local proxy).
+     */
+    internal fun signerCandidates(entry: JSONObject, members: List<JSONObject>, userId: String): List<JSONObject> {
+        val known = (Json.strings(entry.optJSONArray("mk")) + listOf(s(entry.opt("by")), userId)).filter { it.isNotEmpty() }.toSet()
+        return members.filter { it.optBoolean("mg") && s(it.opt("u")) in known }
+    }
+
 
     /** As the app's Phonebooks.openAsMember: my key must come from one of its managers (or from me). */
     private fun openAsMember(c: Ctx, list: JSONObject, entry: JSONObject, row: JSONObject?): Opened? {
@@ -70,9 +90,7 @@ object PhonebookReader {
         val mine = members.firstOrNull { s(it.opt("s")) == slot }
         if (mine == null || s(mine.opt("u")) != c.userId) return null
         if (box.opened.signed()) {
-            val mk = Json.strings(entry.optJSONArray("mk"))
-            val known = (mk + listOf(s(entry.opt("by")), c.userId)).filter { it.isNotEmpty() }.toSet()
-            val candidates = members.filter { it.optBoolean("mg") && (s(it.opt("u")) in known || mk.isEmpty()) }
+            val candidates = signerCandidates(entry, members, c.userId)
             val found = Lists.bundles(c, list, candidates.map { s(it.opt("u")) })
             val myBundles = Lists.myIdentities(list, c.keys.identity).map { it.bundle() }
             var signer: String? = null
@@ -133,7 +151,7 @@ object PhonebookReader {
      * gets the labels of the members it came from, unless every member has it.
      */
     fun merged(settings: JSONObject, parts: List<Part>): List<Merged> {
-        val labelOfPart = Json.objects(settings.optJSONArray("m")).associate { s(it.opt("p")) to s(it.opt("l")) }
+        val labelOfPart = Json.objects(settings.optJSONArray("m")).associate { s(it.opt("p")) to (cleanName(it.opt("l")) ?: "") }
         val opened = parts.filter { it.id in labelOfPart }.sortedByDescending { it.updated }
         val byOwner = HashMap<String, G>()
         val all = ArrayList<G>()

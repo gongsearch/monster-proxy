@@ -100,26 +100,41 @@ class Limiter(private val max: Int = MAX_FAILURES, private val clock: () -> Long
  * - The Host header (against DNS rebinding): 127.0.0.1, localhost, [::1]; in LAN mode also this machine's addresses
  *   and names and the names set in the LAN settings. Without LAN mode it stays that strict.
  *
- * [containerTrust]: in a container without host networking (MONSTER_PROXY_LISTEN=0.0.0.0, published on 127.0.0.1)
- * every client comes from the container's gateway; then all of them count as this computer, but only while LAN mode
- * is off (LAN mode needs host networking or a native install).
+ * [containerGateways]: in a container without host networking (MONSTER_PROXY_CONTAINER=1, MONSTER_PROXY_LISTEN=0.0.0.0,
+ * the ports published on 127.0.0.1 only) the host's clients come from the container's default gateway; then that
+ * address (only that one, read from the routing table at start) counts as this computer, and only while LAN mode is
+ * off (LAN mode needs host networking or a native install).
+ *
+ * Who signs in with what: programs (CardDAV, LDAP, desk phones) with the user [State.USER] and the local password from
+ * this computer, or a device password; the status page with the user [State.ADMIN_USER] and the admin password, from
+ * this computer only. The local password never opens the status page, the admin password never reads contacts.
  */
 class Access(
     val state: State,
     val devices: Devices,
     val lan: () -> LanSettings,
-    private val containerTrust: Boolean = false,
+    val containerGateways: Set<InetAddress> = emptySet(),
     val limiter: Limiter = Limiter(),
 ) {
     sealed class Who {
         object Local : Who()
+        object Admin : Who()
         class Device(val device: Devices.Device) : Who()
     }
 
     fun lanOn() = lan().enabled
 
-    /** A client of this computer (the status page, the local password). */
-    fun trusted(remote: InetAddress?): Boolean = remote != null && (remote.isLoopbackAddress || (containerTrust && !lanOn()))
+    /** This computer: a loopback address, or in a container its gateway (the host). */
+    fun local(remote: InetAddress?): Boolean = remote != null && (remote.isLoopbackAddress || remote in containerGateways)
+
+    /** A client of this computer (the status page, the local password): [local], the gateway only while LAN mode is off. */
+    fun trusted(remote: InetAddress?): Boolean = remote != null && (remote.isLoopbackAddress || (remote in containerGateways && !lanOn()))
+
+    /**
+     * Failed logins count per address, except from this computer: other users there must not lock the user out (the
+     * passwords are random, about 115 bits: nothing to gain by guessing faster).
+     */
+    fun limited(remote: InetAddress?): Boolean = !local(remote)
 
     /** The password of the local user or of a device (as the client's address allows), or null. */
     fun check(user: String?, password: String, remote: InetAddress?): Who? {
@@ -128,30 +143,85 @@ class Access(
         return devices.check(password)?.let { Who.Device(it) }
     }
 
+    /** The status page's login: the admin user and password, from this computer only. */
+    fun checkAdmin(user: String?, password: String, remote: InetAddress?): Who? {
+        if (!trusted(remote) || user == null || !Http.same(user, State.ADMIN_USER)) return null
+        return if (Http.same(password, state.adminPassword())) Who.Admin else null
+    }
+
     /** The Host header names this proxy: always 127.0.0.1/localhost/[::1]; in LAN mode also its LAN names. */
     fun hostAllowed(host: String?): Boolean {
         if (Http.localHost(host)) return true
         if (!lanOn() || host.isNullOrEmpty()) return false
         val name = hostName(host).lowercase().trimEnd('.')
-        return name in lanNames()
+        if (name in lanNames()) return true
+        // an address: compared as an address (an IPv6 one may be written in many ways)
+        val ip = literal(name) ?: return false
+        return ip in lanIps() || lan().names.any { literal(it) == ip }
     }
 
     @Volatile private var namesAt = 0L
     @Volatile private var namesCache: Set<String> = emptySet()
+    @Volatile private var ipsCache: Set<InetAddress> = emptySet()
 
     /** This machine's addresses and names (refreshed every 30 s: DHCP) and the configured names. */
     fun lanNames(): Set<String> {
+        refresh()
+        return namesCache + lan().names
+    }
+
+    private fun lanIps(): Set<InetAddress> {
+        refresh()
+        return ipsCache
+    }
+
+    private fun refresh() {
         val now = System.currentTimeMillis()
         if (now - namesAt > 30_000L) {
             namesCache = machineNames()
+            ipsCache = lanAddresses().mapNotNull { literal(it.hostAddress.substringBefore('%')) }.toSet()
             namesAt = now
         }
-        return namesCache + lan().names
     }
 
     companion object {
         /** The host of a Host header: without the port, IPv6 without brackets. */
         fun hostName(host: String): String = if (host.startsWith("[")) host.substring(1).substringBefore(']') else host.substringBefore(':')
+
+        private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        private val IPV6 = Regex("^[0-9a-fA-F:.]+$")
+
+        /** [name] as an IP address if it is an address literal (never a DNS lookup), else null. */
+        fun literal(name: String): InetAddress? {
+            val n = name.removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (!IPV4.matches(n) && !(n.contains(':') && IPV6.matches(n))) return null
+            return runCatching { InetAddress.getByName(n) }.getOrNull()
+        }
+
+        /**
+         * The container's default gateways (the host, as the container sees it), from the routing tables
+         * (/proc/net/route, /proc/net/ipv6_route); empty if there are none or they cannot be read.
+         */
+        fun defaultGateways(route: File = File("/proc/net/route"), route6: File = File("/proc/net/ipv6_route")): Set<InetAddress> {
+            val out = LinkedHashSet<InetAddress>()
+            runCatching {
+                for (line in route.readLines().drop(1)) {
+                    val f = line.trim().split(Regex("\\s+"))
+                    if (f.size < 3 || f[1] != "00000000" || f[2] == "00000000") continue
+                    val v = f[2].toLong(16)
+                    // little-endian, as the kernel prints it
+                    out.add(InetAddress.getByAddress(byteArrayOf((v and 0xff).toByte(), (v shr 8 and 0xff).toByte(), (v shr 16 and 0xff).toByte(), (v shr 24 and 0xff).toByte())))
+                }
+            }
+            runCatching {
+                for (line in route6.readLines()) {
+                    val f = line.trim().split(Regex("\\s+"))
+                    if (f.size < 5 || f[0] != "0".repeat(32) || f[1] != "00" || f[4] == "0".repeat(32)) continue
+                    out.add(InetAddress.getByAddress(ByteArray(16) { i -> f[4].substring(i * 2, i * 2 + 2).toInt(16).toByte() }))
+                }
+            }
+            return out
+        }
 
         fun lanAddresses(): List<InetAddress> = try {
             NetworkInterface.networkInterfaces().filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }

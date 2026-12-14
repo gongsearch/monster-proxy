@@ -34,11 +34,11 @@ class LdapTest {
         assertEquals("+49 170 5550123", e.getAttributeValue("mobile"))
         assertEquals("anna@example.org", e.getAttributeValue("mail"))
         val company = Ldap.entry(Fixtures.card("o-acme.vcf", JSONObject().put("n", JSONObject().put("c", "ACME"))
-            .put("p", JSONArray().put(JSONObject().put("t", "Work").put("n", "040 1"))).put("a", JSONArray().put(JSONObject().put("s", "A $ B").put("pc", "1").put("c", "X"))), WORK), Ldap.CONTACTS)!!
+            .put("p", JSONArray().put(JSONObject().put("t", "Work").put("n", "040 1"))).put("a", JSONArray().put(JSONObject().put("s", "A $ B \\ C").put("pc", "1").put("c", "X"))), WORK), Ldap.CONTACTS)!!
         assertEquals("ACME", company.getAttributeValue("sn"))
         assertEquals("ACME", company.getAttributeValue("o"))
         assertEquals("040 1", company.getAttributeValue("telephoneNumber"))
-        assertEquals("A \\24 B$1 X", company.getAttributeValue("postalAddress"))
+        assertEquals("A \\24 B \\5C C$1 X", company.getAttributeValue("postalAddress"))
         assertNull(Ldap.entry(Fixtures.card("o-empty.vcf", JSONObject(), WORK), Ldap.CONTACTS))
     }
 
@@ -85,6 +85,29 @@ class LdapTest {
                     assertEquals(ResultCode.UNWILLING_TO_PERFORM, e.resultCode)
                 }
             }
+        } finally {
+            ldap.stop()
+        }
+    }
+
+    @Test
+    fun unboundConnectionsAreClosedAndCapped() {
+        val ldap = Ldap({ view }, { "s3cret-local" })
+        val port = ldap.start("127.0.0.1", 0)
+        try {
+            val idle = LDAPConnection("127.0.0.1", port)
+            val bound = LDAPConnection("127.0.0.1", port).also { it.bind("cn=monster", "s3cret-local") }
+            Thread.sleep(300)
+            // an hour later in the reaper's view: the unbound one goes, the bound one only after its idle time
+            ldap.reap(System.currentTimeMillis() + Ldap.BIND_SECONDS * 1000 + 1)
+            Thread.sleep(300)
+            assertTrue(runCatching { idle.getRootDSE() }.isFailure || !idle.isConnected)
+            assertEquals(1, bound.search(Ldap.CONTACTS, SearchScope.SUB, "(cn=Anna*)").entryCount)
+            bound.close()
+            // more than allowed from one address (loopback: PER_LOOPBACK) are refused
+            val many = (0 until Ldap.PER_LOOPBACK + 3).mapNotNull { runCatching { LDAPConnection("127.0.0.1", port).also { c -> c.getRootDSE() } }.getOrNull() }
+            assertTrue("${many.size}", many.size <= Ldap.PER_LOOPBACK)
+            many.forEach { it.close() }
         } finally {
             ldap.stop()
         }

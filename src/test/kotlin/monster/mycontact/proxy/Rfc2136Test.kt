@@ -29,13 +29,11 @@ class Rfc2136Test {
         val zone = m.getSection(Section.ZONE).single()
         assertEquals(Name.fromString("example.com."), zone.name)
         assertEquals(Type.SOA, zone.type)
-        // update section: delete the old TXT RRset (class ANY), then add the new record (class IN, TTL 60)
+        // update section: only the new record (class IN, TTL 60); other TXT values there stay
         val up = m.getSection(Section.UPDATE)
-        assertEquals(2, up.size)
-        assertEquals(DClass.ANY, up[0].dClass)
-        assertEquals(Type.TXT, up[0].type)
+        assertEquals(1, up.size)
         assertEquals(Name.fromString("_acme-challenge.contacts.example.com."), up[0].name)
-        val txt = up[1] as TXTRecord
+        val txt = up[0] as TXTRecord
         assertEquals(DClass.IN, txt.dClass)
         assertEquals(60L, txt.ttl)
         assertEquals(listOf("digest-123"), txt.strings)
@@ -47,10 +45,14 @@ class Rfc2136Test {
         val wrong = Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
         assertEquals(Rcode.BADSIG, TSIG(TSIG.HMAC_SHA256, Name.fromString("acme-key."), wrong).verify(Message(wire), wire, null))
 
-        val del = Message(Rfc2136.deleteTxt("example.com.", "_acme-challenge.contacts.example.com.", tsig).toWire(65535))
-        assertEquals(1, del.getSection(Section.UPDATE).size)
-        assertEquals(DClass.ANY, del.getSection(Section.UPDATE)[0].dClass)
+        // the delete removes only its own value (class NONE, RFC 2136 §2.5.4)
+        val del = Message(Rfc2136.deleteTxt("example.com.", "_acme-challenge.contacts.example.com.", "digest-123", tsig).toWire(65535))
+        val d = del.getSection(Section.UPDATE).single() as TXTRecord
+        assertEquals(DClass.NONE, d.dClass)
+        assertEquals(Type.TXT, d.type)
+        assertEquals(listOf("digest-123"), d.strings)
         assertTrue(del.tsig != null)
+        assertTrue(Rfc2136.weak("hmac-md5") && Rfc2136.weak("HMAC-SHA1") && !Rfc2136.weak("hmac-sha256"))
     }
 
     @Test

@@ -43,7 +43,7 @@ class Devices(private val dir: File) {
     fun add(label: String): Pair<Device, String> {
         val clean = label.trim()
         require(LABEL.matches(clean)) { "A name for the device: 1 to 40 letters, digits, spaces or . _ - ( )" }
-        reload()
+        reload(force = true)
         require(devices.size < MAX) { "At most $MAX devices; revoke one first" }
         val password = State.newPassword()
         val id = ByteArray(6).also { RANDOM.nextBytes(it) }.let { B64.url(it) }
@@ -55,7 +55,7 @@ class Devices(private val dir: File) {
 
     @Synchronized
     fun revoke(id: String): Boolean {
-        reload()
+        reload(force = true)
         val left = devices.filter { it.id != id }
         if (left.size == devices.size) return false
         devices = left
@@ -74,17 +74,25 @@ class Devices(private val dir: File) {
         return found
     }
 
-    /** Marks a device used; written to the file at most hourly per device (the page shows "last used"). */
+    /**
+     * Marks a device used; written to the file at most hourly per device (the page shows "last used"). The file is
+     * read again first, inside the lock: a device revoked meanwhile (device-revoke on the command line) stays revoked.
+     */
     private fun used(d: Device) {
         val now = System.currentTimeMillis()
         val before = d.lastUsed
         d.lastUsed = now
-        if (before == null || now - before > 3_600_000L) synchronized(this) { save() }
+        if (before == null || now - before > 3_600_000L) synchronized(this) {
+            reload(force = true)
+            val current = devices.firstOrNull { it.id == d.id && it.hash == d.hash } ?: return
+            current.lastUsed = now
+            save()
+        }
     }
 
-    private fun reload() {
+    private fun reload(force: Boolean = false) {
         val stamp = if (file.exists()) file.lastModified() xor file.length() else 0L
-        if (stamp == loadedStamp) return
+        if (stamp == loadedStamp && !force) return
         loadedStamp = stamp
         val text = State.readText(file) ?: run { devices = emptyList(); return }
         devices = try {

@@ -1,5 +1,6 @@
 package monster.mycontact.proxy
 
+import monster.mycontact.android.e2e.B64
 import monster.mycontact.android.e2e.Contact
 import monster.mycontact.android.e2e.Ctx
 import monster.mycontact.android.e2e.Json
@@ -24,19 +25,36 @@ object Syncer {
 
     /**
      * Reads everything and makes the next snapshot. [previous]: the last one (its photos are reused, and a received
-     * contact whose view cannot be read right now, e.g. while its owner re-keys, keeps its last state).
+     * contact whose view cannot be read right now, e.g. while its owner re-keys, keeps its last state, at most
+     * [Snapshot.KEEP_UNREADABLE] long). [trust]: what the proxy learnt before (pins, mailboxes seen signed); without
+     * it the previous snapshot's pins.
      */
-    fun sync(c: Ctx, blobs: Photos.Blobs, previous: Snapshot?, now: Long = System.currentTimeMillis()): Snapshot {
+    fun sync(c: Ctx, blobs: Photos.Blobs, previous: Snapshot?, now: Long = System.currentTimeMillis(), trust: State.Trust? = null): Snapshot {
         val problems = ArrayList<String>()
         // the list, the inbox merged for reading only (never written: the key is read-only)
         val list = Lists.load(c)
         // pins this proxy learnt before (the account's own list wins where it has one): a key the server swaps for
         // one of them shows as changed, as in the app (local-proxy-draft.md §4)
         val fps = list.optJSONObject("fps") ?: JSONObject().also { list.put("fps", it) }
-        if (previous != null && previous.userId == c.userId) for ((id, fp) in previous.pins) if (!fps.has(id)) fps.put(id, fp)
+        val learnt = trust?.takeIf { it.userId == c.userId }?.pins ?: previous?.takeIf { it.userId == c.userId }?.pins ?: emptyMap()
+        for ((id, fp) in learnt) if (!fps.has(id)) fps.put(id, fp)
+        // a converted mailbox (list.mig) whose key this proxy once saw signed: no unsigned key from now on. The app
+        // drops it from mig itself, which a read-only key cannot write; so it goes from this copy of the list only.
+        val signedBefore = trust?.takeIf { it.userId == c.userId }?.signed ?: emptySet()
+        val mig = list.optJSONObject("mig")
+        if (mig != null) for (m in signedBefore) mig.remove(m)
+        val converted = mig?.keySet()?.toSet() ?: emptySet()
 
         val profile = Store.loadProfile(c)
         val received = Sharing.incomingViews(c, list)
+        val signed = LinkedHashSet(signedBefore)
+        for (x in received) {
+            val m = s(x.entry.opt("m"))
+            if (m !in converted || x.key == null) continue
+            // its key opened: signed (checked) or unsigned (allowed by mig); which one, the box says
+            val opened = runCatching { Lists.openBox(c, list, "mailbox:$m", B64.dec(x.mailbox.getString("wrappedKey"))).opened.signed() }.getOrDefault(false)
+            if (opened) signed.add(m)
+        }
         val own = Own.rows(c)
         val phonebooks = try {
             PhonebookReader.read(c, list)
@@ -46,7 +64,7 @@ object Syncer {
             null
         }
 
-        val books = Lists.arr(list, "ab").map { AddressBook(s(it.opt("id")), s(it.opt("n")).ifEmpty { Lists.DEFAULT_BOOK }, "book") }
+        val books = Lists.arr(list, "ab").map { AddressBook(s(it.opt("id")), PhonebookReader.cleanName(it.opt("n"), 200) ?: Lists.DEFAULT_BOOK, "book") }
             .filter { AddressBook.ID.matches(it.id) }
         val bookName = books.associate { it.id to it.name }
         fun inBooks(ids: List<String>) = ids.filter { it in bookName }
@@ -68,6 +86,7 @@ object Syncer {
         }
 
         val cards = ArrayList<Card>()
+        val kept = LinkedHashMap<String, Long>()
         val previousCards = previous?.takeIf { it.userId == c.userId }?.cards?.associateBy { it.name } ?: emptyMap()
 
         // the account's own card: in its first address book
@@ -91,10 +110,16 @@ object Syncer {
             val ids = inBooks(Json.strings(x.entry.optJSONArray("b")))
             val view = x.contact
             if (view == null) {
-                // not readable right now (a key being renewed, a changed key waiting for the user): the last state stays
-                previousCards[name]?.let { cards.add(Card(it.name, it.uid, it.contact, it.photo?.also { p -> previous!!.photos[p]?.let { ph -> photos[p] = ph } },
-                    ids, ids.map { b -> bookName.getValue(b) })) }
-                problems.add("A received contact is not readable right now ($owner)")
+                // not readable right now (a key being renewed, a changed key waiting for the user): the last state stays,
+                // for at most KEEP_UNREADABLE
+                val since = previous?.kept?.get(name) ?: now
+                val last = previousCards[name]
+                if (last != null && now - since < Snapshot.KEEP_UNREADABLE) {
+                    cards.add(Card(last.name, last.uid, last.contact, last.photo?.also { p -> previous!!.photos[p]?.let { ph -> photos[p] = ph } },
+                        ids, ids.map { b -> bookName.getValue(b) }))
+                    kept[name] = since
+                    problems.add("A received contact is not readable right now ($owner); its last state is kept since ${day(since)}, at most 30 days")
+                } else problems.add("A received contact is not readable right now ($owner)" + if (last != null) "; its last state is no longer kept (30 days)" else "")
                 continue
             }
             var contact = Json.copy(view)
@@ -142,8 +167,10 @@ object Syncer {
 
         val pins = LinkedHashMap<String, String>()
         for (k in fps.keySet()) Json.str(fps, k)?.let { pins[k] = it }
-        return Snapshot(now, c.userId, VCards.displayName(me), collections, cards, photos, pins, problems)
+        return Snapshot(now, c.userId, VCards.displayName(me), collections, cards, photos, pins, problems, kept, signed)
     }
+
+    private fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString().substring(0, 10)
 
     /** The UID of an own contact: the one its client gave it (kept in its raw lines), else ours. */
     private fun uidOf(contact: JSONObject, id: String): String {

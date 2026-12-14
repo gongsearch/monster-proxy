@@ -23,9 +23,33 @@ class SyncerTest {
         }
     }
 
-    private fun sync(w: World, previous: Snapshot? = null): Snapshot {
+    private fun sync(w: World, previous: Snapshot? = null, trust: State.Trust? = null, now: Long = System.currentTimeMillis()): Snapshot {
         val ctx = Account.open(ProxyKey.parse(w.keyText), w.transport)
-        return Syncer.sync(ctx, Photos.Blobs { w.blobs(it) }, previous)
+        return Syncer.sync(ctx, Photos.Blobs { w.blobs(it) }, previous, now, trust)
+    }
+
+    @Test
+    fun convertedMailboxOnceSignedStaysSigned() {
+        val w = World()
+        w.mig = org.json.JSONObject().put(w.mailbox, 1)
+        // an unsigned (converted) key is taken while mig lists the mailbox and the proxy never saw it signed
+        w.signedKey = false
+        val unsigned = sync(w)
+        assertNotNull(unsigned.cards.firstOrNull { it.name == "r-${w.bob}.vcf" })
+        assertTrue(unsigned.signed.isEmpty())
+        // the owner re-keys: signed; the proxy remembers it (the app would drop it from mig, a read-only key cannot)
+        w.signedKey = true
+        val signed = sync(w, unsigned)
+        assertEquals(setOf(w.mailbox), signed.signed)
+        // the server slips in an unsigned key again, mig still lists the mailbox: refused, the last state kept
+        w.signedKey = false
+        val t0 = System.currentTimeMillis()
+        val again = sync(w, signed, State.Trust(w.me, signed.pins, signed.signed), t0)
+        assertTrue(again.problems.any { it.contains("not readable") })
+        assertEquals(t0, again.kept["r-${w.bob}.vcf"])
+        // kept at most 30 days
+        val later = sync(w, again, State.Trust(w.me, again.pins, again.signed), t0 + Snapshot.KEEP_UNREADABLE + 1)
+        assertNull(later.cards.firstOrNull { it.name == "r-${w.bob}.vcf" })
     }
 
     @Test

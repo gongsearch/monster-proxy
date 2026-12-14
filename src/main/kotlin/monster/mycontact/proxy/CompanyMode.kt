@@ -59,9 +59,13 @@ class CompanyKey private constructor(val id: String, private val secret: ByteArr
  *   clause 4, ask for one at least every 7 days) and on the webhook. Every pull goes through the bridge, so removals
  *   and withdrawn values are logged before they are confirmed, whoever pulls.
  *
- * Without the network it keeps serving its last copy (company-copy.sealed, sealed with a key derived from the API key).
+ * Without the network it keeps serving its last copy (company-copy.sealed, sealed with a key derived from the API key),
+ * but not for ever: the key revoked (401 invalid_key, also when the company is no longer registered) deletes the copy
+ * at once; no pull for [MAX_AGE] (7 days: the business terms, clause 4, ask for a pull at least every 7 days, and
+ * removed or withdrawn data must not stay readable) deletes it too. Then nothing is served (CardDAV, LDAP, and the
+ * bridge's GET /customers pulls anew) until a pull works again.
  */
-class CompanyMode(val state: State, val serverUrl: String, private val options: Options = Options()) {
+class CompanyMode(val state: State, val serverUrl: String, private val options: Options = Options(), private val clock: () -> Long = System::currentTimeMillis) {
 
     /**
      * What the command line and the environment set: the bridge's port (0: off) and address, the pull interval
@@ -113,11 +117,14 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
 
     /** For the status page. */
     class Status(val keyId: String?, val name: String?, val registered: Boolean?, val pulled: Long?, val customers: Int, val error: String?,
-                 val pulling: Boolean, val bridge: String?, val bridgeError: String?, val webhook: Boolean, val settings: Settings, val minutesFixed: Boolean)
+                 val pulling: Boolean, val bridge: String?, val bridgeError: String?, val webhook: Boolean, val settings: Settings, val minutesFixed: Boolean,
+                 val notice: String? = null, val expires: Long? = null)
 
     @Volatile private var key: CompanyKey? = null
     @Volatile private var bridge: Bridge? = null
     @Volatile private var http: HttpServer? = null
+    /** The bridge whose endpoints [http] serves (the current one, or the one just replaced until they restart). */
+    @Volatile private var httpBridge: Bridge? = null
     @Volatile private var info: Info? = null
     @Volatile var copy: Copy? = null
         private set
@@ -125,8 +132,12 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
     @Volatile private var bridgeError: String? = null
     @Volatile private var pulling = false
     @Volatile private var started = false
+    /** Why the copy was deleted (revoked, too old), until a pull works again. */
+    @Volatile private var dropped: String? = null
+    @Volatile private var copyProblem: String? = null
 
     private val lock = Any()
+    private val httpLock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "monster-proxy-pull").apply { isDaemon = true } }
     private var periodic: ScheduledFuture<*>? = null
     private var soon: ScheduledFuture<*>? = null
@@ -139,6 +150,7 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
                 copy = loadCopy(k)
                 copy?.let { c -> if (c.name != null && c.userId != null) info = Info(c.name, c.userId, true) }
                 bridge = newBridge(k)
+                expireIfOld()
             } catch (e: Exception) {
                 lastError = "The stored API key is not valid: ${e.message}"
             }
@@ -147,19 +159,28 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
 
     // ------------------------------------------------------------------ what the proxy serves
 
-    /** What CardDAV and LDAP serve: the customers' address books, or nothing while that is switched off. */
+    /** The copy is too old (no pull for [MAX_AGE]): then nothing is served. */
+    private fun expired(c: Copy?) = c?.pulled != null && clock() - c.pulled > MAX_AGE
+
+    /** What CardDAV and LDAP serve: the customers' address books, or nothing while that is switched off or the copy too old. */
     fun view(): CardDav.View {
         if (!settings().carddav) return CardDav.View(null, null, null)
-        return copy.let { CardDav.View(it?.snapshot, it?.log, state.chosenBooks()) }
+        return copy.takeIf { !expired(it) }.let { CardDav.View(it?.snapshot, it?.log, state.chosenBooks()) }
     }
 
-    fun proxyStatus() = Proxy.Status(copy?.pulled, lastError, pulling, false, key?.id, info?.userId)
+    private fun notice(c: Copy?) = dropped ?: copyProblem.takeIf { c == null }
+
+    fun proxyStatus(): Proxy.Status {
+        val c = copy?.takeIf { !expired(it) }
+        return Proxy.Status(c?.pulled, lastError, pulling, false, key?.id, info?.userId, notice(c), c?.pulled?.let { it + MAX_AGE })
+    }
 
     fun status(): Status {
-        val c = copy
+        val c = copy?.takeIf { !expired(it) }
         val s = settings()
         return Status(key?.id, info?.name ?: c?.name, info?.registered, c?.pulled, c?.customers ?: 0, lastError, pulling,
-            http?.let { "http://${shown(options.bridgeHost)}:${it.address.port}" }, bridgeError, webhookSecret() != null, s, options.pullMinutes != null)
+            http?.let { "http://${shown(options.bridgeHost)}:${it.address.port}" }, bridgeError, webhookSecret() != null, s, options.pullMinutes != null,
+            notice(c), c?.pulled?.let { it + MAX_AGE })
     }
 
     fun hasKey() = key != null
@@ -207,7 +228,8 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
         synchronized(lock) {
             val before = copy
             state.saveProxyKey(k.text)
-            if (before != null && before.userId != null && before.userId != i.userId) {
+            // the copy stays only for the same company (a copy that does not say whose it is goes too)
+            if (before != null && before.userId != i.userId) {
                 deleteCopy()
                 state.chooseBooks(null)
                 copy = null
@@ -215,7 +237,8 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
             key = k
             info = i
             lastError = null
-            bridge = newBridge(k)
+            dropped = null
+            bridge = newBridge(k) // a pull of the old bridge still running is ignored when it ends (taken)
             copy?.let { saveCopy(k, it) } // sealed anew with this key
         }
         if (started) startBridgeHttp()
@@ -224,14 +247,18 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
 
     /** Forgets the key and the copy of the customers. The bridge's logs and marks stay: they are the company's records. */
     fun forget() {
+        stopBridgeHttp()
         synchronized(lock) {
-            stopBridgeHttp()
             key = null
             bridge = null
             info = null
             copy = null
+            dropped = null
+            copyProblem = null
             state.deleteProxyKey()
             deleteCopy()
+            File(state.dir, WEBHOOK_SEEN).delete()
+            state.forgetAccount(privateMode = false)
             lastError = null
         }
     }
@@ -290,17 +317,49 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
             if (info == null) key?.let { k -> runCatching { info(k) }.getOrNull()?.let { i -> info = i } }
         } catch (e: Exception) {
             lastError = describe(e)
+            if (revoked(e)) drop(b, "The API key no longer works (revoked, or the company is no longer registered): the local copy of the customers was deleted " +
+                "and nothing is served. Make a new key in the company portal (API keys) and paste it here.")
+            else expireIfOld()
             throw e
         } finally {
             pulling = false
         }
     }
 
-    /** Every pull of the bridge (ours, or a caller's POST /pull): the address books anew, the copy saved. */
-    internal fun taken(pull: Pull, now: Long = System.currentTimeMillis()) {
+    private fun revoked(e: Exception) = e is ApiException && e.status == 401 && (e.code == "invalid_key" || e.code == "key_revoked")
+
+    /** Deletes the copy if it is too old (no pull for [MAX_AGE]). */
+    private fun expireIfOld() {
+        val c = copy
+        if (c == null || !expired(c)) return
+        drop(bridge, "No pull since ${Proxy.day(c.pulled!!)} (more than ${MAX_AGE / 86_400_000L} days; the business terms ask for one at least every 7 days): " +
+            "the local copy of the customers was deleted and nothing is served until a pull works again.")
+    }
+
+    /**
+     * The copy goes (file and memory), and the bridge is made anew, so its GET /customers no longer answers with the
+     * last pull's result either (it pulls first, which fails while the key does not work).
+     */
+    private fun drop(b: Bridge?, why: String) {
         synchronized(lock) {
+            if (b != null && b !== bridge) return
+            val k = key
+            copy = null
+            deleteCopy()
+            dropped = why
+            Log.w(TAG, why)
+            if (k != null && b != null) bridge = newBridge(k) // the old one is stopped when the endpoints restart
+        }
+        if (started) startBridgeHttp()
+    }
+
+    /** Every pull of the bridge [b] (ours, or a caller's POST /pull): the address books anew, the copy saved. */
+    internal fun taken(b: Bridge?, pull: Pull, now: Long = clock()) {
+        synchronized(lock) {
+            // a pull of a bridge no longer current (the key was replaced or revoked while it ran) is not taken
+            if (b != null && b !== bridge) return
             val k = key ?: return
-            val before = copy
+            val before = copy?.takeIf { !expired(it) }
             val i = info
             val userId = i?.userId ?: before?.userId ?: ""
             val name = i?.name ?: before?.name ?: "Company"
@@ -315,6 +374,8 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
             }
             val next = Copy(snapshot, log, name, userId.ifEmpty { null }, pull.customers.map { it.userId }.distinct().size, now)
             copy = next
+            dropped = null
+            copyProblem = null
             try {
                 saveCopy(k, next)
             } catch (e: Exception) {
@@ -325,16 +386,20 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
 
     // ------------------------------------------------------------------ the bridge
 
-    private fun newBridge(k: CompanyKey): Bridge = Bridge(k.text, serverUrl, bridgeToken(), state.dir).also { b -> b.onPull = { p -> taken(p) } }
+    private fun newBridge(k: CompanyKey): Bridge = Bridge(k.text, serverUrl, bridgeToken(), state.dir).also { b -> b.onPull = { p -> taken(b, p) } }
 
+    /**
+     * (Re)starts the endpoints on the current bridge. Under [httpLock], never under [lock]: a pull holds the bridge's
+     * own lock while it hands its result to [taken] (which takes [lock]), and Bridge.start takes the bridge's lock.
+     */
     private fun startBridgeHttp() {
-        synchronized(lock) {
+        synchronized(httpLock) {
             stopBridgeHttp()
             val b = bridge ?: return
             if (options.bridgePort <= 0) return
             bridgeError = null
             http = try {
-                b.start(options.bridgeHost, options.bridgePort).also { h -> h.createContext("/webhook") { ex -> webhook(ex) } }
+                b.start(options.bridgeHost, options.bridgePort).also { h -> h.createContext("/webhook") { ex -> webhook(ex) }; httpBridge = b }
             } catch (e: Exception) {
                 bridgeError = "The bridge's endpoints are not served: ${e.message ?: e.javaClass.simpleName} (port ${options.bridgePort})"
                 Log.w(TAG, bridgeError!!, e)
@@ -343,9 +408,12 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
         }
     }
 
-    private fun stopBridgeHttp() {
-        http?.stop(0)
+    /** Stops the bridge that serves the endpoints now (its servers and their threads; Bridge.stop). */
+    private fun stopBridgeHttp() = synchronized(httpLock) {
+        httpBridge?.let { b -> runCatching { b.stop() } }
+        http?.let { h -> runCatching { h.stop(0) } }
         http = null
+        httpBridge = null
     }
 
     /** POST /webhook: the portal's webhook (PROTOCOL.md §9). Signed with the secret and fresh: pull now. */
@@ -357,6 +425,7 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
                 ex.requestMethod != "POST" || secret == null -> 404 to JSONObject().put("error", "not_found")
                 body.size > MAX_WEBHOOK -> 413 to JSONObject().put("error", "too_large")
                 !Webhooks.verify(secret, body, ex.requestHeaders.getFirst("X-Monster-Signature")) -> 401 to JSONObject().put("error", "signature")
+                !firstTime(ex.requestHeaders.getFirst("X-Monster-Signature")) -> 409 to JSONObject().put("error", "replayed")
                 else -> {
                     pullSoon(0)
                     202 to JSONObject().put("ok", true)
@@ -374,6 +443,23 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
         }
     }
 
+    /**
+     * A webhook call is taken once: its signature (of the whole body, with its time) is remembered for as long as
+     * Webhooks.verify would take it (10 minutes either way), also across a restart (webhook-seen.json). Another call
+     * with the same signature is a replay.
+     */
+    @Synchronized
+    internal fun firstTime(signature: String?, now: Long = clock()): Boolean {
+        val sig = signature?.trim()?.lowercase() ?: return false
+        val file = File(state.dir, WEBHOOK_SEEN)
+        val seen = State.readText(file)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+        for (k in seen.keySet().toList()) if (seen.optLong(k) < now) seen.remove(k)
+        if (seen.has(sig)) return false
+        seen.put(sig, now + WEBHOOK_REMEMBER)
+        State.writePrivate(file, seen.toString().toByteArray(Charsets.UTF_8))
+        return true
+    }
+
     // ------------------------------------------------------------------ the server
 
     /** The company's name and account id: a short session of its own (the library keeps its client to itself). */
@@ -389,14 +475,17 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
     }
 
     private fun describe(e: Exception): String = when {
-        e is ApiException && e.status == 401 -> "The API key was revoked or is wrong (or the company is no longer registered). " +
-            "Make a new one in the company portal (API keys). Serving the last copy."
-        e is ApiException && e.status == 402 -> "The company's prepaid credit is used up: the server holds back customers' data until it is topped up. Serving the last copy."
-        e is ApiException && e.code == "list_rollback" -> "The server handed out an older connection list than this proxy has seen; not taken (rollback protection)."
-        e is ApiException -> "The server answered ${e.status} ${e.code ?: ""}".trim() + ". Serving the last copy."
-        e is java.io.IOException -> "The server cannot be reached (${e.message ?: e.javaClass.simpleName}); serving the last copy."
+        revoked(e) -> "The API key was revoked or is wrong (or the company is no longer registered). Make a new one in the company portal (API keys)."
+        e is ApiException && e.status == 401 -> "The server refused the API key (${e.code ?: "401"}).${serving()}"
+        e is ApiException && e.status == 402 -> "The company's prepaid credit is used up: the server holds back customers' data until it is topped up.${serving()}"
+        e is ApiException && e.code == "list_rollback" -> "The server handed out an older connection list than this proxy has seen; not taken (rollback protection).${serving()}"
+        e is ApiException -> "The server answered ${e.status} ${e.code ?: ""}".trim() + "." + serving()
+        e is java.io.IOException -> "The server cannot be reached (${e.message ?: e.javaClass.simpleName})." + serving()
         else -> (e.message ?: e.toString())
     }
+
+    /** " Serving the last copy (of …) until …" while there is one. */
+    private fun serving(): String = copy?.pulled?.let { " Serving the last copy (of ${Proxy.day(it)}) until ${Proxy.day(it + MAX_AGE)}, then it is deleted." } ?: ""
 
     // ------------------------------------------------------------------ the local copy
 
@@ -416,6 +505,7 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
             Copy.fromJson(JSONObject(String(Aead.open(k.localKey, sealed, aad(k)), Charsets.UTF_8)))
         } catch (e: Exception) {
             Log.w(TAG, "The local copy does not open with this key; it is made anew", e)
+            copyProblem = "The local copy ($COPY) was damaged or sealed with another key; it is made anew with the next pull."
             null
         }
     }
@@ -436,6 +526,11 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
         const val SETTINGS = "company.json"
         const val TOKEN = "bridge-token"
         const val WEBHOOK = "webhook-secret"
+        const val WEBHOOK_SEEN = "webhook-seen.json"
+        /** Longer than Webhooks.verify takes a call (10 minutes either way). */
+        private const val WEBHOOK_REMEMBER = 21L * 60_000L
+        /** A copy without a pull for this long is deleted (the business terms, clause 4: a pull at least every 7 days). */
+        const val MAX_AGE = 7L * 86_400_000L
         private const val MAX_WEBHOOK = 65536
 
         fun clampMinutes(m: Int) = m.coerceIn(MIN_MINUTES, MAX_MINUTES)

@@ -26,11 +26,13 @@ object CompanyPage {
         out.append("<h2>Company mode</h2><p>The customers who answered your data requests, pulled with your company API key and opened on this computer. ")
         out.append("The same JSON endpoints as the Docker bridge of monster-business, and (if switched on) an address book of your customers over CardDAV and LDAP.</p>")
         st.bridgeError?.let { out.append("<p class=\"err\">${h(it)}</p>") }
+        st.notice?.let { out.append("<p class=\"err\">${h(it)}</p>") }
+        StatusPage.ageWarning(st.pulled, st.expires, "pull")?.let { out.append("<p class=\"err\">${h(it)}</p>") }
         out.append("<table>")
         out.append("<tr><td>Server</td><td><code>${h(c.serverUrl)}</code></td></tr>")
         out.append("<tr><td>Company</td><td>${if (st.name != null) h(st.name) else "not known yet"}${if (st.registered == false) " (not registered)" else ""}</td></tr>")
         out.append("<tr><td>API key</td><td>${if (st.keyId != null) "<code>mcm_${h(st.keyId)}…</code>" + (if (st.error == null) " works" else " (see the error above)") else "none"}</td></tr>")
-        out.append("<tr><td>Customers</td><td>${if (st.pulled != null) "${st.customers}, as of ${h(time(st.pulled))}" else "not pulled yet"}${if (st.pulling) " (pulling now)" else ""}</td></tr>")
+        out.append("<tr><td>Customers</td><td>${if (st.pulled != null) "${st.customers}, as of ${h(time(st.pulled))} (${h(StatusPage.age(st.pulled))} old)" else "not pulled yet"}${if (st.pulling) " (pulling now)" else ""}</td></tr>")
         out.append("<tr><td>Pulls</td><td>at start, every ${c.minutes()} minutes${if (st.minutesFixed) " (set on the command line)" else ""}, " +
             "on the webhook and with POST /pull</td></tr>")
         c.view().snapshot?.problems?.takeIf { it.isNotEmpty() }?.let { p -> out.append("<tr><td>Not readable now</td><td>${p.joinToString("<br>") { h(it) }}</td></tr>") }

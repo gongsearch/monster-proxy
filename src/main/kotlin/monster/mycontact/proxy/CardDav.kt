@@ -301,6 +301,7 @@ class CardDav(private val view: () -> View) {
         private const val HEAD = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"$C\" xmlns:CS=\"$CS\">"
         private const val READ_ONLY = "<D:privilege><D:read/></D:privilege><D:privilege><D:read-current-user-privilege-set/></D:privilege>"
 
-        fun x(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        /** XML text and attributes: & < > " escaped, characters XML 1.0 forbids (C0 controls, lone surrogates) left out. */
+        fun x(s: String): String = Phones.x(s)
     }
 }

@@ -7,7 +7,9 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 
@@ -30,17 +32,25 @@ class FileSecretStore(private val dir: File) : SecretStore {
 }
 
 /**
- * The state folder (0700; files 0600): the proxy key and the local password (through the [SecretStore]), the settings
- * (config.json: the chosen address books), the rollback marks of the list (list-marks.json, monster-business's
- * FileMarks) and the local copy (copy.sealed: the last snapshot and the sync tokens, sealed with a key derived from
- * the proxy key, so the proxy serves without the network).
+ * The state folder (0700; files 0600): the proxy key, the local password and the admin password (through the
+ * [SecretStore]), the settings (config.json: the chosen address books), the rollback marks of the list
+ * (list-marks.json, monster-business's FileMarks), the local copy (copy.sealed: the last snapshot and the sync tokens,
+ * sealed with a key derived from the proxy key, so the proxy serves without the network) and the keys the proxy
+ * learnt to trust (trust.sealed: pinned fingerprints and the mailboxes seen with a signed key; fails closed).
+ *
+ * An existing folder is checked first: it must belong to this user and must not be writable by others (someone else
+ * could have put files there); it is made 0700 if it was more open.
  */
 class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
     init {
         FileMarks.privateDirectory(dir)
+        checkDirectory(dir)
     }
 
     val marks = FileMarks(dir)
+
+    /** Why the local copy did not open at the last load (damaged, another key), for the status page; null if it did. */
+    @Volatile var copyProblem: String? = null
 
     // ------------------------------------------------------------------ the key and the local password
 
@@ -52,6 +62,25 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
     fun localPassword(): String = secrets.load(PASSWORD) ?: newPassword().also { secrets.save(PASSWORD, it) }
 
     fun newLocalPassword(): String = newPassword().also { secrets.save(PASSWORD, it) }
+
+    /** The status page's password (user [ADMIN_USER]); made at the first start, printed by `monster-proxy page`. */
+    fun adminPassword(): String = secrets.load(ADMIN_PASSWORD) ?: newPassword().also { secrets.save(ADMIN_PASSWORD, it) }
+
+    fun newAdminPassword(): String = newPassword().also { secrets.save(ADMIN_PASSWORD, it) }
+
+    /**
+     * What belongs to a forgotten account goes: the chosen address books, the local password (programs set up for
+     * it stop working), and in private mode the list's rollback marks and the learnt keys. The admin password stays.
+     * Company mode keeps the bridge's logs and marks (the company's records).
+     */
+    fun forgetAccount(privateMode: Boolean) {
+        File(dir, CONFIG).delete()
+        secrets.delete(PASSWORD)
+        if (privateMode) {
+            File(dir, MARKS).delete()
+            deleteTrust()
+        }
+    }
 
     // ------------------------------------------------------------------ settings
 
@@ -78,8 +107,13 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
         writePrivate(File(dir, COPY), Aead.seal(key.localKey, plain, aad(key)))
     }
 
-    /** The copy, or null if there is none or it is not this key's (another key, damaged: started anew). */
+    /**
+     * The copy, or null if there is none or it is not this key's (another key, damaged: made anew at the next sync;
+     * [copyProblem] says so). The keys the proxy learnt are not in it ([loadTrust]), so a lost copy never makes the
+     * next sync trust what the server hands out.
+     */
     fun loadCopy(key: ProxyKey): Copy? {
+        copyProblem = null
         val sealed = try {
             Files.readAllBytes(File(dir, COPY).toPath())
         } catch (_: NoSuchFileException) {
@@ -90,6 +124,7 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
             Copy(Snapshot.fromJson(o.getJSONObject("snapshot")), ChangeLog.fromJson(o.getJSONObject("log")))
         } catch (e: Exception) {
             monster.mycontact.android.e2e.Log.w("proxy.State", "The local copy does not open with this key; it is made anew", e)
+            copyProblem = "The local copy (${COPY}) was damaged or sealed with another key; it is made anew with the next sync."
             null
         }
     }
@@ -100,12 +135,73 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
 
     private fun aad(key: ProxyKey) = "monster-proxy-copy:${key.id}".toByteArray()
 
+    // ------------------------------------------------------------------ what the proxy learnt to trust
+
+    /**
+     * The keys the proxy learnt (local-proxy-draft.md §4), kept apart from the copy: the account ([userId]), pinned
+     * fingerprints the account's list does not have yet, and the mailboxes whose key came signed (an unsigned
+     * "converted" key is refused for them from then on, whatever the list's mig says).
+     */
+    class Trust(val userId: String, val pins: Map<String, String>, val signed: Set<String>) {
+        fun toJson(): JSONObject = JSONObject().put("v", 1).put("user", userId).put("pins", JSONObject(pins)).put("signed", JSONArray(signed.sorted()))
+
+        companion object {
+            fun fromJson(o: JSONObject): Trust {
+                val pins = LinkedHashMap<String, String>()
+                o.optJSONObject("pins")?.let { p -> for (k in p.keySet()) p.optString(k).takeIf { it.isNotEmpty() }?.let { pins[k] = it } }
+                val signed = o.optJSONArray("signed")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+                return Trust(o.getString("user"), pins, signed)
+            }
+        }
+    }
+
+    /** The trust file cannot be opened: syncing stops (fails closed) until the user decides (forget and set the key). */
+    class TrustDamaged(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
+    fun saveTrust(key: ProxyKey, t: Trust) {
+        writePrivate(File(dir, TRUST), Aead.seal(key.localKey, t.toJson().toString().toByteArray(Charsets.UTF_8), trustAad(key)))
+    }
+
+    /**
+     * What the proxy learnt; null only if the file does not exist yet. A file that does not open (damaged, or sealed
+     * with another key) throws [TrustDamaged]: taking it as empty would let the next sync trust keys the server hands
+     * out.
+     */
+    fun loadTrust(key: ProxyKey): Trust? {
+        val sealed = try {
+            Files.readAllBytes(File(dir, TRUST).toPath())
+        } catch (_: NoSuchFileException) {
+            return null
+        } catch (e: java.io.IOException) {
+            throw TrustDamaged("The proxy's learnt keys (${TRUST}) cannot be read: ${e.message}", e)
+        }
+        return try {
+            Trust.fromJson(JSONObject(String(Aead.open(key.localKey, sealed, trustAad(key)), Charsets.UTF_8)))
+        } catch (e: Exception) {
+            throw TrustDamaged("The proxy's learnt keys (${TRUST}) are damaged or sealed with another key. Syncing stops: " +
+                "a sync without them would trust whatever keys the server hands out. To start anew knowingly: forget the key and set it again.", e)
+        }
+    }
+
+    fun hasTrust() = File(dir, TRUST).exists()
+
+    fun deleteTrust() {
+        File(dir, TRUST).delete()
+    }
+
+    private fun trustAad(key: ProxyKey) = "monster-proxy-trust:${key.id}".toByteArray()
+
     companion object {
         const val KEY = "proxy-key"
         const val PASSWORD = "local-password"
         const val CONFIG = "config.json"
         const val COPY = "copy.sealed"
+        const val TRUST = "trust.sealed"
+        const val MARKS = "list-marks.json"
+        const val ADMIN_PASSWORD = "admin-password"
         const val USER = "monster"
+        /** The status page's user (with [ADMIN_PASSWORD]); programs use [USER] and the local password. */
+        const val ADMIN_USER = "admin"
 
         private val RANDOM = SecureRandom()
 
@@ -120,6 +216,45 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
             System.getenv("MONSTER_STATE_DIR")?.takeIf { it.isNotBlank() }?.let { return File(it) }
             val base = System.getenv("XDG_STATE_HOME")?.takeIf { it.isNotBlank() } ?: (System.getProperty("user.home") + "/.local/state")
             return File(base, "monster-proxy")
+        }
+
+        /**
+         * At start: an existing state folder must belong to this user and must not be writable by group or others
+         * (else refused: files there may have been put by someone else); made 0700 if it was readable by others
+         * (with a warning). POSIX only; elsewhere nothing is checked.
+         */
+        fun checkDirectory(dir: File) {
+            val path = dir.toPath()
+            val perms = try {
+                Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: UnsupportedOperationException) {
+                return
+            }
+            if (Files.isSymbolicLink(path)) throw IllegalStateException("The state folder $dir is a symbolic link; give its real path (--state).")
+            // whose it is: compared with a file made there now (this process's user), no user name lookups
+            val owner = Files.getAttribute(path, "unix:uid", LinkOption.NOFOLLOW_LINKS) as Int
+            val probe = try {
+                Files.createTempFile(path, ".owner", ".tmp")
+            } catch (e: java.io.IOException) {
+                throw IllegalStateException("The state folder $dir is not writable for this user (${e.message}).", e)
+            }
+            val me = try {
+                Files.getAttribute(probe, "unix:uid", LinkOption.NOFOLLOW_LINKS) as Int
+            } finally {
+                Files.deleteIfExists(probe)
+            }
+            if (owner != me) throw IllegalStateException("The state folder $dir belongs to another user (uid $owner); refused. Use a folder of your own (--state).")
+            if (PosixFilePermission.GROUP_WRITE in perms || PosixFilePermission.OTHERS_WRITE in perms) {
+                throw IllegalStateException("The state folder $dir is writable by other users; refused (someone else could have put files there). " +
+                    "Check its contents, then: chmod 700 $dir")
+            }
+            if (perms != setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE)) {
+                if (PosixFilePermission.GROUP_READ in perms || PosixFilePermission.OTHERS_READ in perms) {
+                    System.err.println("monster-proxy: warning: the state folder $dir was readable by other users (${PosixFilePermissions.toString(perms)}); now 700. " +
+                        "Its secrets may have been read: consider a new proxy key and new passwords.")
+                }
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
+            }
         }
 
         fun readText(file: File): String? = try {

@@ -22,7 +22,7 @@ class Network(
     private val listen: String,
     private val port: Int,
     private val ldapPort: Int,
-    containerTrust: Boolean = false,
+    containerGateways: Set<java.net.InetAddress> = emptySet(),
 ) {
     val state: State = proxy.state
     val dir: File = state.dir
@@ -32,7 +32,7 @@ class Network(
         private set
     @Volatile var tlsSettings: TlsSettings = TlsSettings.load(dir)
         private set
-    val access = Access(state, devices, { lan }, containerTrust)
+    val access = Access(state, devices, { lan }, containerGateways)
     val http = Http(proxy, { ldapBound }, access, this)
     private val ldapPlain = Ldap({ proxy.view() }, access)
     private val ldapTls = Ldap({ proxy.view() }, access)
@@ -76,7 +76,8 @@ class Network(
     fun start() {
         apply(firstStart = true)
         worker.scheduleWithFixedDelay({ runCatching { watchFiles() } }, 60, 60, TimeUnit.SECONDS)
-        worker.scheduleWithFixedDelay({ runCatching { renewIfDue() } }, 15, 24 * 3600, TimeUnit.SECONDS)
+        // checked every 6 hours: renewed when due (once a day while it fails), every 6 hours when fewer than 7 days are left
+        worker.scheduleWithFixedDelay({ runCatching { renewIfDue() } }, 15, 6 * 3600, TimeUnit.SECONDS)
     }
 
     fun stop() {
@@ -190,7 +191,10 @@ class Network(
                 certProblem = "Own certificate files not used (${e.message}); serving the self-signed one."
                 filesStamp = stamp(s)
             }
-            "acme" -> Acme.stored(dir)?.let { return it }
+            "acme" -> Acme.stored(dir)?.let {
+                certProblem = acmeExpiry(it)
+                return it
+            }
         }
         return Tls.loadOrMake(dir)
     }
@@ -212,9 +216,25 @@ class Network(
         }
     }
 
+    @Volatile private var lastAttempt = 0L
+
     private fun renewIfDue() {
         if (tlsSettings.mode != "acme" || !lan.enabled) return
-        if (Acme.dueForRenewal(Acme.stored(dir))) renew()
+        val stored = Acme.stored(dir)
+        stored?.let { certProblem = acmeExpiry(it) }
+        if (!Acme.dueForRenewal(stored)) return
+        val now = System.currentTimeMillis()
+        val urgent = stored == null || stored.notAfter - now < 7 * 86_400_000L
+        if (!urgent && now - lastAttempt < 20 * 3600_000L) return
+        lastAttempt = now
+        renew()
+    }
+
+    /** A warning for the status page when the ACME certificate has expired or expires within 7 days. */
+    private fun acmeExpiry(t: Tls, now: Long = System.currentTimeMillis()): String? = when {
+        t.notAfter < now -> "The Let's Encrypt certificate expired on ${Proxy.day(t.notAfter)} and is still served (clients refuse it): the renewal fails${acmeError?.let { " ($it)" } ?: ""}."
+        t.notAfter - now < 7 * 86_400_000L -> "The Let's Encrypt certificate expires on ${Proxy.day(t.notAfter)} and has not been renewed yet${acmeError?.let { " ($it)" } ?: ""}; tried again every 6 hours."
+        else -> null
     }
 
     private fun renew() {
@@ -225,6 +245,7 @@ class Network(
             val t = acme.issue(tlsSettings) { acmeProgress = it }
             acmeProgress = null
             holder?.current = t
+            certProblem = null
             Log.i(TAG, "New certificate for ${tlsSettings.domain} until ${t.certificate.notAfter}")
         } catch (e: Exception) {
             acmeError = (e.message ?: e.toString()).take(500)

@@ -102,24 +102,29 @@ data class TlsSettings(
  * hosted DNS that speaks RFC 2136.
  */
 object Rfc2136 {
-    /** The update that sets [name]'s TXT records to [value] (replacing older ones), signed with [tsig]. */
+    /**
+     * The update that adds the TXT record [value] at [name], signed with [tsig]. Other TXT values there stay (another
+     * ACME client, e.g. for a wildcard certificate of the same name, may have its own there right now).
+     */
     fun addTxt(zone: String, name: String, value: String, tsig: TSIG, ttl: Long = 60): Update {
         val z = Name.fromString(zone.trimEnd('.') + ".")
         val n = Name.fromString(name.trimEnd('.') + ".")
         val u = Update(z)
-        u.delete(n, Type.TXT)
         u.add(TXTRecord(n, DClass.IN, ttl, value))
         u.setTSIG(tsig)
         return u
     }
 
-    /** The update that removes [name]'s TXT records. */
-    fun deleteTxt(zone: String, name: String, tsig: TSIG): Update {
+    /** The update that removes only the TXT record [value] at [name] (RFC 2136 §2.5.4, class NONE). */
+    fun deleteTxt(zone: String, name: String, value: String, tsig: TSIG): Update {
         val u = Update(Name.fromString(zone.trimEnd('.') + "."))
-        u.delete(Name.fromString(name.trimEnd('.') + "."), Type.TXT)
+        u.delete(TXTRecord(Name.fromString(name.trimEnd('.') + "."), DClass.IN, 0, value))
         u.setTSIG(tsig)
         return u
     }
+
+    /** hmac-md5 and hmac-sha1 still work with many servers, but are weak; the status page says so. */
+    fun weak(algorithm: String): Boolean = Acme.algorithm(algorithm).let { it == TSIG.HMAC_MD5 || it == TSIG.HMAC_SHA1 }
 
     fun tsig(algorithm: String, keyName: String, secretBase64: String): TSIG =
         TSIG(Acme.algorithm(algorithm) ?: throw IllegalArgumentException("unknown TSIG algorithm $algorithm"), Name.fromString(keyName.trimEnd('.') + "."), secretBase64)
@@ -173,7 +178,7 @@ class Acme(private val dir: File, private val secrets: SecretStore) {
                     ch.trigger()
                     check(ch, "DNS-01")
                 } finally {
-                    runCatching { Rfc2136.send(s.dnsServer, Rfc2136.deleteTxt(s.zoneName(), rr, tsig), tsig) }
+                    runCatching { Rfc2136.send(s.dnsServer, Rfc2136.deleteTxt(s.zoneName(), rr, ch.digest, tsig), tsig) }
                 }
             } else {
                 val ch = auth.findChallenge(Http01Challenge::class.java).orElseThrow { IllegalStateException("the ACME server offers no HTTP-01 challenge") }

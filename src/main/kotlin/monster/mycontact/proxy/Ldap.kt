@@ -4,6 +4,7 @@ import com.unboundid.asn1.ASN1OctetString
 import com.unboundid.ldap.listener.LDAPListener
 import com.unboundid.ldap.listener.LDAPListenerClientConnection
 import com.unboundid.ldap.listener.LDAPListenerConfig
+import com.unboundid.ldap.listener.LDAPListenerExceptionHandler
 import com.unboundid.ldap.listener.LDAPListenerRequestHandler
 import com.unboundid.ldap.protocol.AddRequestProtocolOp
 import com.unboundid.ldap.protocol.AddResponseProtocolOp
@@ -32,6 +33,8 @@ import com.unboundid.ldap.sdk.SearchScope
 import monster.mycontact.android.e2e.Json
 import org.json.JSONObject
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The contacts over LDAP (ported from the server's Ldap.java, UnboundID), read-only, on 127.0.0.1 (in LAN mode LDAPS on
@@ -49,39 +52,79 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
     constructor(view: () -> CardDav.View, password: () -> String) : this(view, localOnly(password))
 
     private var listener: LDAPListener? = null
+    private var reaper: java.util.concurrent.ScheduledExecutorService? = null
+
+    /** The open connections: per client address (the cap), and each one's state (the idle timeouts). */
+    private val perAddress = ConcurrentHashMap<String, AtomicInteger>()
+    private val open = ConcurrentHashMap<LDAPListenerClientConnection, Handler>()
 
     /** Listens on [address]; with [ssl] as LDAPS. Returns the port. */
+    @Synchronized
     fun start(address: String, port: Int, ssl: javax.net.ssl.SSLContext? = null): Int {
         val config = LDAPListenerConfig(port, Handler(null))
         config.listenAddress = InetAddress.getByName(address)
-        config.maxConnections = 200
+        config.maxConnections = MAX_CONNECTIONS
         config.maxMessageSizeBytes = 64 * 1024
+        config.exceptionHandler = object : LDAPListenerExceptionHandler {
+            override fun connectionCreationFailure(socket: java.net.Socket?, cause: Throwable?) {}
+            override fun connectionTerminated(connection: LDAPListenerClientConnection, cause: LDAPException?) {
+                open.remove(connection)?.let { h -> perAddress[h.addressKey]?.decrementAndGet() }
+            }
+        }
         if (ssl != null) config.serverSocketFactory = ssl.serverSocketFactory
         val l = LDAPListener(config)
         l.startListening()
         listener = l
+        if (reaper == null) reaper = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "monster-proxy-ldap-idle").apply { isDaemon = true } }
+            .also { it.scheduleWithFixedDelay({ runCatching { reap() } }, 1, 1, java.util.concurrent.TimeUnit.SECONDS) }
         return l.listenPort
     }
 
+    @Synchronized
     fun stop() {
         listener?.shutDown(true)
         listener = null
+        reaper?.shutdownNow()
+        reaper = null
+    }
+
+    /**
+     * Closes connections that did not bind within [BIND_SECONDS] (a socket held open without logging in) and bound
+     * ones idle for [IDLE_MINUTES].
+     */
+    internal fun reap(now: Long = System.currentTimeMillis()) {
+        for ((c, h) in open) {
+            val limit = if (h.bound) IDLE_MINUTES * 60_000L else BIND_SECONDS * 1000L
+            if (now - h.lastActivity > limit) runCatching { c.close() }
+        }
     }
 
     private inner class Handler(private val connection: LDAPListenerClientConnection?) : LDAPListenerRequestHandler() {
-        @Volatile private var bound = false
+        @Volatile var bound = false
+        @Volatile var lastActivity = System.currentTimeMillis()
+        val addressKey: String = Limiter.key(connection?.socket?.inetAddress)
 
-        override fun newInstance(connection: LDAPListenerClientConnection): LDAPListenerRequestHandler = Handler(connection)
+        override fun newInstance(connection: LDAPListenerClientConnection): LDAPListenerRequestHandler {
+            val remote = connection.socket?.inetAddress
+            val count = perAddress.computeIfAbsent(Limiter.key(remote)) { AtomicInteger() }
+            if (count.incrementAndGet() > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
+                count.decrementAndGet()
+                throw LDAPException(ResultCode.BUSY, "Too many connections from this address")
+            }
+            return Handler(connection).also { open[connection] = it }
+        }
 
         override fun processBindRequest(id: Int, request: BindRequestProtocolOp, controls: List<Control>): LDAPMessage {
             bound = false
+            lastActivity = System.currentTimeMillis()
             if (request.credentialsType != BindRequestProtocolOp.CRED_TYPE_SIMPLE) return bind(id, ResultCode.AUTH_METHOD_NOT_SUPPORTED, "Simple bind with the local password")
             val given = request.simplePassword?.stringValue() ?: ""
             if (given.isEmpty()) return bind(id, ResultCode.INAPPROPRIATE_AUTHENTICATION, "Bind with the local password or a device password from the proxy's status page")
             val remote = connection?.socket?.inetAddress
-            if (access.limiter.blocked(remote)) return bind(id, ResultCode.BUSY, "Too many failed attempts, try again in a minute")
+            val limited = access.limited(remote)
+            if (limited && access.limiter.blocked(remote)) return bind(id, ResultCode.BUSY, "Too many failed attempts, try again in a minute")
             if (access.check(null, given, remote) == null) {
-                access.limiter.failed(remote)
+                if (limited) access.limiter.failed(remote)
                 return bind(id, ResultCode.INVALID_CREDENTIALS, null)
             }
             bound = true
@@ -91,6 +134,7 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         private fun bind(id: Int, code: ResultCode, message: String?) = LDAPMessage(id, BindResponseProtocolOp(code.intValue(), null, message, null, null))
 
         override fun processSearchRequest(id: Int, request: SearchRequestProtocolOp, controls: List<Control>): LDAPMessage {
+            lastActivity = System.currentTimeMillis()
             try {
                 // the root DSE, so clients find the naming context before they bind
                 if (request.baseDN.isEmpty() && request.scope == SearchScope.BASE) {
@@ -166,6 +210,13 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         const val CONTACTS = "ou=contacts,$BASE"
         const val BOOKS = "ou=books,$BASE"
         const val MAX_RESULTS = 2000
+        const val MAX_CONNECTIONS = 200
+        /** Open connections per client address (IPv6: per /64); programs on this computer may hold more. */
+        const val PER_ADDRESS = 16
+        const val PER_LOOPBACK = 64
+        /** A connection must bind within this time; a bound one is closed when idle this long. */
+        const val BIND_SECONDS = 10L
+        const val IDLE_MINUTES = 10L
 
         /** Access with the local password only (no devices, no LAN). */
         fun localOnly(password: () -> String): Access {
@@ -187,6 +238,9 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
                 else -> base.isAncestorOf(dn, true)
             }
         }
+
+        /** A line of postalAddress (RFC 4517 §3.3.28): a backslash and $ escaped as \5C and \24; the lines are joined with $. */
+        fun escapePostal(line: String) = line.replace("\\", "\\5C").replace("$", "\\24")
 
         fun bookDn(book: AddressBook) = "ou=" + book.id + "," + BOOKS
 
@@ -272,7 +326,7 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
                 if (s(a, "pc").isNotEmpty()) e.addAttribute("postalCode", s(a, "pc"))
                 if (s(a, "c").isNotEmpty()) e.addAttribute("l", s(a, "c"))
                 if (s(a, "r").isNotEmpty()) e.addAttribute("st", s(a, "r"))
-                val lines = listOf(s(a, "s"), join(s(a, "pc"), s(a, "c")), s(a, "co")).filter { it.isNotEmpty() }.map { it.replace("$", "\\24") }
+                val lines = listOf(s(a, "s"), join(s(a, "pc"), s(a, "c")), s(a, "co")).filter { it.isNotEmpty() }.map { escapePostal(it) }
                 if (lines.isNotEmpty()) e.addAttribute("postalAddress", lines.joinToString("$"))
             }
             if (s(c, "nk").isNotEmpty()) e.addAttribute("description", s(c, "nk"))

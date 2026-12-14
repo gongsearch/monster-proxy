@@ -55,6 +55,10 @@ class World {
     var viewVersion = 3L
     /** Who signs my mailbox key (Bob, unless a test lets the server slip in its own). */
     var mailboxSigner: () -> Identity = { bobId }
+    /** False: the server hands out my mailbox key unsigned (a "converted" one, allowed only while [mig] lists it). */
+    var signedKey = true
+    /** The list's mig (converted mailboxes → the highest key version allowed unsigned), or null. */
+    var mig: JSONObject? = null
     /** The key the server hands out for Bob. */
     var bobServed: () -> Identity = { bobId }
     var ownContacts = mutableMapOf(
@@ -77,6 +81,7 @@ class World {
         .put("ol", JSONObject().put(linkedId, bob))
         .put("pb", JSONArray().put(JSONObject().put("id", pbId).put("st", "active").put("s", "1").put("p", myPart).put("by", bob).put("sg", 1)))
         .put("fps", JSONObject())
+        .also { l -> mig?.let { l.put("mig", JSONObject(it.toString())) } }
 
     private val profile = JSONObject().put("n", JSONObject().put("g", "Mia").put("f", "Me"))
         .put("m", JSONArray().put(JSONObject().put("id", "x1").put("t", "Home").put("a", "mia@example.org").put("g", JSONArray().put("g1"))))
@@ -97,7 +102,8 @@ class World {
             "/api/p/v1/login" -> {
                 if (body.getString("key") != keyId + "." + B64.enc(Kdf.hmacSha256(secret, "monster-pkey:auth".toByteArray()))) throw ApiException(401, "invalid_key")
                 val wrap = Aead.seal(Kdf.hmacSha256(secret, "monster-pkey:wrap".toByteArray()), ak, "monster-pkey:$keyId".toByteArray())
-                JSONObject().put("userid", me).put("wrap", B64.enc(wrap)).put("identity", B64.enc(myId.wrap(ak, me))).put("publicKey", B64.enc(myId.bundle().encoded()))
+                val dk = Aead.seal(Kdf.hmacSha256(secret, "monster-pkey:wrap".toByteArray()), myId.decryptionKey(), "monster-pkey-dk:$keyId".toByteArray())
+                JSONObject().put("userid", me).put("wrap", B64.enc(wrap)).put("dk", B64.enc(dk)).put("publicKey", B64.enc(myId.bundle().encoded()))
             }
             "/api/v2/list/get" -> JSONObject().put("data", B64.enc(Aead.seal(AccountKeys.derive(ak, "connections"), list().toString().toByteArray(), Tokens.listAad(me))))
                 .put("version", 7).put("inbox", JSONArray())
@@ -113,7 +119,8 @@ class World {
                 if ((body.optJSONArray("mailboxes")?.length() ?: 0) > 0) {
                     val key = JSONObject().put("k", B64.enc(groupKey)).put("kv", 1).put("p", viewId).put("g", "grp")
                         .put("pa", JSONObject().put("e1", JSONObject().put("a", "bob.abcdefgh@bob.example")))
-                    val wrapped = Box.sealSigned(mailboxSigner(), myId.bundle(), "mailbox:$mailbox", key.toString().toByteArray())
+                    val wrapped = if (signedKey) Box.sealSigned(mailboxSigner(), myId.bundle(), "mailbox:$mailbox", key.toString().toByteArray())
+                        else Box.seal(myId.bundle(), "mailbox:$mailbox", key.toString().toByteArray())
                     upserts.put(JSONObject().put("mailbox", mailbox).put("wrappedKey", B64.enc(wrapped)).put("keyVersion", 1).put("viewVersion", viewVersion)
                         .put("updated", "2026-12-12T10:00:00Z"))
                 }

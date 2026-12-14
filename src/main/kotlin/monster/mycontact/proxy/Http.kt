@@ -11,7 +11,12 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 
 /**
@@ -19,11 +24,15 @@ import javax.net.ssl.SSLContext
  * status page on /. Plain HTTP on 127.0.0.1 (in LAN mode HTTPS on the LAN too, and plain HTTP there if switched on;
  * [Network] starts the listeners, all with this one router).
  *
- * Who gets in ([Access]): the status page only from this computer (a loopback address) with the local user and
+ * Who gets in ([Access]): the status page only from this computer (a loopback address) with the admin user and
  * password; CardDAV and the phone directories with the local password from this computer or a device password from
  * anywhere it listens. Against other websites: the Host header must name this computer (in LAN mode also its LAN
  * names and addresses; DNS rebinding), and the status page's forms carry a token (CSRF) and are refused from another
- * origin. Failed logins are limited per client address.
+ * origin. Failed logins are limited per client address (not from this computer).
+ *
+ * Against clients that hold connections open: requests are read within [READ_SECONDS] (headers and body), at most
+ * [MAX_CONNECTIONS] connections in all and [PER_ADDRESS] requests at a time per client address; each request on its
+ * own thread (virtual from Java 24, else up to [THREADS]), so a few slow clients do not stall the others.
  */
 class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: Access?, private val net: Network? = null) {
     /** Local only: the local password, no devices, no LAN (phase 1, the tests). */
@@ -34,12 +43,12 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
     private val page = StatusPage(proxy, ldapPort, net)
     private var plain: HttpServer? = null
     private var tls: HttpsServer? = null
-    private val executor: ExecutorService = Executors.newFixedThreadPool(8) { r -> Thread(r, "monster-proxy-http").apply { isDaemon = true } }
+    private val executor: ExecutorService = newExecutor()
+    private val active = ConcurrentHashMap<String, AtomicInteger>()
     val csrf: String = ByteArray(24).also { SecureRandom().nextBytes(it) }.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
     init {
-        if (System.getProperty("sun.net.httpserver.maxReqTime") == null) System.setProperty("sun.net.httpserver.maxReqTime", "30")
-        if (System.getProperty("sun.net.httpserver.maxRspTime") == null) System.setProperty("sun.net.httpserver.maxRspTime", "120")
+        tune()
     }
 
     /** Plain HTTP on [address] (127.0.0.1; in LAN mode with plain HTTP switched on all addresses); returns the port. */
@@ -85,17 +94,23 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
     }
 
     private fun handle(ex: HttpExchange, secure: Boolean) {
+        val remote = ex.remoteAddress?.address
+        val slot = active.computeIfAbsent(Limiter.key(remote)) { AtomicInteger() }
         try {
+            if (slot.incrementAndGet() > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
+                return send(ex, CardDav.Response(503, "Too many requests at once from this address", CardDav.TEXT, mapOf("Retry-After" to "5", "Connection" to "close")))
+            }
             val body = ex.requestBody.use { it.readNBytes(MAX_BODY + 1) }
             if (body.size > MAX_BODY) return send(ex, 413, "Too large")
             val headers = ex.requestHeaders.entries.associate { it.key to (it.value.firstOrNull() ?: "") }
             val r = CardDav.Request(ex.requestMethod.uppercase(), ex.requestURI.rawPath ?: "/", headers, String(body, Charsets.UTF_8))
-            val out = route(r, ex.requestURI.rawQuery, ex.remoteAddress?.address, secure)
+            val out = route(r, ex.requestURI.rawQuery, remote, secure)
             send(ex, out)
         } catch (e: Exception) {
             monster.mycontact.android.e2e.Log.w("proxy.Http", "A request failed", e)
             runCatching { send(ex, 500, "Internal error") }
         } finally {
+            slot.decrementAndGet()
             ex.close()
         }
     }
@@ -112,17 +127,22 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         if (r.path == "/.well-known/carddav" || r.path == "/.well-known/carddav/") return CardDav.Response(301, headers = mapOf("Location" to CardDav.ROOT))
         // the status page: this computer only, named as this computer, whatever the password
         if (!isDav && (!access.trusted(remote) || !localHost(host))) return CardDav.Response(403, "The status page is reachable on this computer only (http://127.0.0.1).", CardDav.TEXT)
-        if (access.limiter.blocked(remote)) return CardDav.Response(429, "Too many failed attempts, try again in a minute", CardDav.TEXT)
-        val who = login(r.header("Authorization"), remote)
+        val limited = access.limited(remote)
+        if (limited && access.limiter.blocked(remote)) return CardDav.Response(429, "Too many failed attempts, try again in a minute", CardDav.TEXT)
+        val who = login(r.header("Authorization"), remote, admin = !isDav)
         if (who == null) {
-            if (r.header("Authorization") != null) access.limiter.failed(remote)
-            return CardDav.Response(401, if (access.trusted(remote)) "The local user and password from the status page" else "The user and a device password from the proxy's status page",
-                CardDav.TEXT, mapOf("WWW-Authenticate" to "Basic realm=\"monster-proxy\", charset=\"UTF-8\""))
+            if (r.header("Authorization") != null && limited) access.limiter.failed(remote)
+            val (text, realm) = when {
+                !isDav -> "The status page: user ${State.ADMIN_USER} and the admin password (java -jar monster-proxy.jar page prints it)" to "monster-proxy status page"
+                access.trusted(remote) -> "The user ${State.USER} and the local password (java -jar monster-proxy.jar password prints it)" to "monster-proxy"
+                else -> "The user ${State.USER} and a device password from the proxy's status page" to "monster-proxy"
+            }
+            return CardDav.Response(401, text, CardDav.TEXT, mapOf("WWW-Authenticate" to "Basic realm=\"$realm\", charset=\"UTF-8\""))
         }
         if (r.path.startsWith(Phones.PREFIX)) return Phones.handle(r, proxy.view())
         if (isDav) return dav.handle(r)
-        if (who !is Access.Who.Local) return CardDav.Response(403, "The status page takes the local password, not a device's", CardDav.TEXT)
-        if (r.path == "/" && (r.method == "GET" || r.method == "HEAD")) return page.render(csrf, flash(query, "m"), flash(query, "shown"))
+        if (who !is Access.Who.Admin) return CardDav.Response(403, "The status page takes the admin password", CardDav.TEXT)
+        if (r.path == "/" && (r.method == "GET" || r.method == "HEAD")) return page.render(csrf, page.takeFlash(param(query, "m")), param(query, "shown"))
         if (r.method == "POST" && r.path in StatusPage.ACTIONS) {
             if (!sameOrigin(r)) return CardDav.Response(403, "Refused: not from this page", CardDav.TEXT)
             val form = form(r.body)
@@ -132,15 +152,17 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
                 return CardDav.Response(303, headers = mapOf("Location" to "/?" + shown))
             }
             val m = page.act(r.path, form)
-            return CardDav.Response(303, headers = mapOf("Location" to "/?m=" + java.net.URLEncoder.encode(m, Charsets.UTF_8)))
+            return CardDav.Response(303, headers = mapOf("Location" to "/?m=" + page.flash(m)))
         }
         return CardDav.Response(404, "Not found", CardDav.TEXT)
     }
 
-    private fun flash(query: String?, name: String): String? = query?.split('&')?.firstOrNull { it.startsWith("$name=") }
-        ?.let { URLDecoder.decode(it.substring(name.length + 1), Charsets.UTF_8) }?.take(300)
+    /** A query parameter (an id: a message's or a device password's to show once). */
+    private fun param(query: String?, name: String): String? = query?.split('&')?.firstOrNull { it.startsWith("$name=") }
+        ?.let { URLDecoder.decode(it.substring(name.length + 1), Charsets.UTF_8) }?.take(100)
 
-    private fun login(header: String?, remote: InetAddress?): Access.Who? {
+    /** Basic auth: [admin] the status page's login, else a program's (local or device password). */
+    private fun login(header: String?, remote: InetAddress?, admin: Boolean): Access.Who? {
         if (header == null || !header.regionMatches(0, "Basic ", 0, 6, ignoreCase = true)) return null
         val decoded = try {
             String(Base64.getDecoder().decode(header.substring(6).trim()), Charsets.UTF_8)
@@ -150,7 +172,9 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         val colon = decoded.indexOf(':')
         if (colon < 0) return null
         // the user name is fixed; compared too, so a typo there is noticed
-        return access.check(decoded.substring(0, colon), decoded.substring(colon + 1), remote)
+        val user = decoded.substring(0, colon)
+        val password = decoded.substring(colon + 1)
+        return if (admin) access.checkAdmin(user, password, remote) else access.check(user, password, remote)
     }
 
     /** A form post from another site: refused by its Origin (or Sec-Fetch-Site), whatever the token. */
@@ -189,6 +213,42 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
     companion object {
         private const val MAX_BODY = 1_000_000
         val LOOPBACK: InetAddress = InetAddress.getLoopbackAddress()
+        /** Headers and body must arrive within this time. */
+        const val READ_SECONDS = 10
+        const val MAX_CONNECTIONS = 400
+        const val PER_ADDRESS = 16
+        const val PER_LOOPBACK = 64
+
+        /**
+         * The JDK server's limits, read once when it is first used (so set before any listener starts; values set
+         * with -D win): the time to read a request, to write an answer, all connections, the headers' size.
+         */
+        fun tune() {
+            fun set(name: String, value: String) {
+                if (System.getProperty(name) == null) System.setProperty(name, value)
+            }
+            set("sun.net.httpserver.maxReqTime", READ_SECONDS.toString())
+            set("sun.net.httpserver.maxRspTime", "120")
+            set("jdk.httpserver.maxConnections", MAX_CONNECTIONS.toString())
+            set("sun.net.httpserver.maxReqHeaderSize", "65536")
+            set("sun.net.httpserver.maxReqHeaders", "100")
+            set("sun.net.httpserver.idleInterval", "60")
+        }
+
+        /**
+         * A virtual thread per request from Java 24 on (before, the JDK server's request reading pins its carrier
+         * thread, so a few slow clients would stall them all); else a pool that grows to [THREADS] threads and
+         * shrinks when idle (each slow client holds one for at most [READ_SECONDS]).
+         */
+        private fun newExecutor(): ExecutorService = try {
+            check(Runtime.version().feature() >= 24)
+            Executors::class.java.getMethod("newVirtualThreadPerTaskExecutor").invoke(null) as ExecutorService
+        } catch (_: Exception) {
+            ThreadPoolExecutor(THREADS, THREADS, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "monster-proxy-http").apply { isDaemon = true } }
+                .apply { allowCoreThreadTimeOut(true) }
+        }
+
+        const val THREADS = 256
 
         /** Constant time. */
         fun same(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))

@@ -115,6 +115,8 @@ class LanPage(private val net: Network) {
         if (t.mode == "acme") {
             if (net.acmeRunning) out.append("<p>Getting a certificate now… ${h(net.acmeProgress)}</p>")
             net.acmeError?.let { out.append("<p class=\"err\">ACME: ${h(it)} (until a certificate exists the self-signed one is used)</p>") }
+            if (t.challenge == "dns" && Rfc2136.weak(t.tsigAlgorithm)) out.append("<p class=\"err\">The TSIG algorithm ${h(t.tsigAlgorithm)} is weak; " +
+                "use hmac-sha256 or hmac-sha512 (a new key on the DNS server: tsig-keygen -a hmac-sha256 acme-key).</p>")
             out.append(form(csrf, "/acme", "", "Get a certificate now", "inline"))
         }
         if (t.mode == "self" || c?.source == "self") out.append(form(csrf, "/newcert", "", "Make a new self-signed certificate", "inline"))
@@ -138,12 +140,12 @@ class LanPage(private val net: Network) {
         return out.toString()
     }
 
-    /** "/device": adds one; returns the query that shows its password once ("shown=<token>"), or a message. */
-    fun addDevice(form: Map<String, List<String>>): String = try {
+    /** "/device": adds one; returns the query that shows its password once ("shown=<token>"), or a message's ([flash]). */
+    fun addDevice(form: Map<String, List<String>>, flash: (String) -> String): String = try {
         val (d, pw) = net.devices.add(form["label"]?.firstOrNull().orEmpty())
         "shown=" + net.keepReveal(d.label, pw)
     } catch (e: IllegalArgumentException) {
-        "m=" + java.net.URLEncoder.encode("Not added: ${e.message}", Charsets.UTF_8)
+        "m=" + flash("Not added: ${e.message}")
     }
 
     fun act(path: String, form: Map<String, List<String>>): String {
@@ -180,7 +182,8 @@ class LanPage(private val net: Network) {
                 if (next.mode == "acme") next.acmeProblem(secret != null || net.hasTsigSecret())?.let { return "Not saved: missing $it." }
                 net.changeTls(next, secret)
                 when (next.mode) {
-                    "acme" -> "Saved; getting a certificate if none is there (reload in a minute)."
+                    "acme" -> "Saved; getting a certificate if none is there (reload in a minute)." +
+                        if (next.challenge == "dns" && Rfc2136.weak(next.tsigAlgorithm)) " Warning: ${next.tsigAlgorithm} is a weak TSIG algorithm; prefer hmac-sha256." else ""
                     "files" -> "Saved; your files are loaded (see below)."
                     else -> "Saved: the self-signed certificate."
                 }

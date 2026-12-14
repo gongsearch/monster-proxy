@@ -79,22 +79,43 @@ class Tls(val chain: List<X509Certificate>, val key: PrivateKey, val source: Str
      * with the next connection): one SSLContext whose key manager asks here.
      */
     class Holder(initial: Tls) {
-        @Volatile var current: Tls = initial
+        /**
+         * Each certificate gets an alias of its own: a handshake asks for the alias, then for its chain and key, so a
+         * swap in between cannot hand it the new chain with the old key (or the other way round). The last few stay
+         * known for handshakes still running.
+         */
+        private class Entry(val alias: String, val tls: Tls)
+
+        @Volatile private var entry = Entry(ALIAS + "-0", initial)
+        private val recent = java.util.concurrent.ConcurrentHashMap<String, Tls>().also { it[entry.alias] = initial }
+        private val generation = java.util.concurrent.atomic.AtomicLong()
+
+        var current: Tls
+            get() = entry.tls
+            set(value) {
+                val e = Entry(ALIAS + "-" + generation.incrementAndGet(), value)
+                recent[e.alias] = value
+                entry = e
+                // older ones: kept briefly for handshakes that chose them already
+                if (recent.size > 4) recent.keys.filter { it != e.alias }.sortedBy { it.substringAfterLast('-').toLong() }.dropLast(3).forEach { recent.remove(it) }
+            }
 
         val context: SSLContext = SSLContext.getInstance("TLS").apply { init(arrayOf(Manager()), null, SecureRandom()) }
 
         private inner class Manager : X509ExtendedKeyManager() {
-            private fun fits(keyType: String?): Boolean {
-                val alg = current.key.algorithm
+            private fun fits(tls: Tls, keyType: String?): Boolean {
+                val alg = tls.key.algorithm
                 return keyType == null || keyType.equals(alg, ignoreCase = true) || (alg == "RSA" && keyType.equals("RSASSA-PSS", ignoreCase = true)) ||
                     (alg == "EC" && keyType.startsWith("EC", ignoreCase = true))
             }
 
-            override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: Socket?) = if (fits(keyType)) ALIAS else null
-            override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?) = if (fits(keyType)) ALIAS else null
-            override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = if (fits(keyType)) arrayOf(ALIAS) else null
-            override fun getCertificateChain(alias: String?) = if (alias == ALIAS) current.chain.toTypedArray() else null
-            override fun getPrivateKey(alias: String?) = if (alias == ALIAS) current.key else null
+            private fun choose(keyType: String?): String? = entry.let { e -> if (fits(e.tls, keyType)) e.alias else null }
+
+            override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: Socket?) = choose(keyType)
+            override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?) = choose(keyType)
+            override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = choose(keyType)?.let { arrayOf(it) }
+            override fun getCertificateChain(alias: String?) = alias?.let { recent[it] }?.chain?.toTypedArray()
+            override fun getPrivateKey(alias: String?) = alias?.let { recent[it] }?.key
             override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? = null
             override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: Socket?): String? = null
             override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?): String? = null

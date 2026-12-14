@@ -29,6 +29,9 @@ class ProxyKey private constructor(val id: String, private val secret: ByteArray
     /** Opens AK from the login's wrap. */
     fun openWrap(wrap: String): ByteArray = Aead.open(wrapKey, B64.dec(wrap), "monster-pkey:$id".toByteArray())
 
+    /** Opens the identity's X-Wing private key from the login's dk (the proxy never gets the seed: it cannot sign). */
+    fun openDk(dk: String): ByteArray = Aead.open(wrapKey, B64.dec(dk), "monster-pkey-dk:$id".toByteArray())
+
     companion object {
         private val FORM = Regex("^mcp_([A-Za-z0-9_-]{8,24})\\.([A-Za-z0-9_-]{43})$")
 
@@ -61,7 +64,10 @@ class Account(val server: Server, val ctx: Ctx) {
         /** Read-only: no permission that may write the list (Lists.LIST_WRITERS). */
         val READ_ONLY: JSONObject get() = JSONObject().put("permissions", JSONArray()).put("proxy", true)
 
-        /** POST /api/p/v1/login {key} → {userid, wrap, identity, publicKey}; the identity must match its public key. */
+        /**
+         * POST /api/p/v1/login {key} → {userid, wrap, dk, publicKey}: a decrypt-only identity, whose X-Wing key must match
+         * the public key; it opens what was boxed to the account but cannot sign. 401 key_outdated: a key made before dk.
+         */
         fun login(key: ProxyKey, server: Server): Account {
             server.reset()
             val ctx = open(key, server)
@@ -72,7 +78,7 @@ class Account(val server: Server, val ctx: Ctx) {
         fun open(key: ProxyKey, t: Transport): Ctx {
             val r = t.post("/api/p/v1/login", JSONObject().put("key", key.loginKey))
             val accountKey = key.openWrap(r.getString("wrap"))
-            val keys = AccountFlows.openIdentity(r.getString("userid"), accountKey, r.getString("identity"), r.getString("publicKey"))
+            val keys = AccountFlows.openDecryptOnly(r.getString("userid"), accountKey, key.openDk(r.getString("dk")), r.getString("publicKey"))
             return Ctx(t, keys, acting = READ_ONLY)
         }
     }

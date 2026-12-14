@@ -10,23 +10,40 @@ import kotlin.system.exitProcess
  * java -jar monster-proxy-<v>-all.jar [serve] [--state DIR] [--port 8380] [--ldap-port 3890] [--server URL]
  * java -jar monster-proxy-<v>-all.jar set-key [--state DIR]        reads the key from stdin: a proxy key (mcp_…), or a
  *                                                                   company API key (mcm_…) for company mode (CompanyMode)
- * java -jar monster-proxy-<v>-all.jar password [--state DIR]       prints the local password for the programs
+ * java -jar monster-proxy-<v>-all.jar password [--state DIR]       prints the local password for the programs (read-only)
+ * java -jar monster-proxy-<v>-all.jar page [--state DIR]           prints the status page's address, user and admin password
  * java -jar monster-proxy-<v>-all.jar sync [--state DIR]           syncs once and prints what it has
  * java -jar monster-proxy-<v>-all.jar version
  * ```
  *
  * Environment: MONSTER_STATE_DIR (the state folder), MONSTER_SERVER (default https://mycontact.monster),
- * MONSTER_PROXY_KEY (taken at start if set, for Docker), MONSTER_PROXY_LISTEN (default 127.0.0.1; inside a container
- * 0.0.0.0, published on 127.0.0.1 only). Company mode also: MONSTER_API_KEY (as the bridge image), MONSTER_URL (as
- * MONSTER_SERVER), MONSTER_BRIDGE_TOKEN, MONSTER_BRIDGE_PORT, MONSTER_WEBHOOK_SECRET, MONSTER_PULL_MINUTES.
+ * MONSTER_PROXY_KEY (taken at start if set, for Docker), MONSTER_PROXY_LISTEN (default 127.0.0.1), MONSTER_PROXY_CONTAINER
+ * (1 in the Docker image: inside a container without host networking the proxy listens on 0.0.0.0, published on
+ * 127.0.0.1 only, and trusts the container's default gateway as this computer). Company mode also: MONSTER_API_KEY (as
+ * the bridge image), MONSTER_URL (as MONSTER_SERVER), MONSTER_BRIDGE_TOKEN, MONSTER_BRIDGE_PORT,
+ * MONSTER_WEBHOOK_SECRET, MONSTER_PULL_MINUTES.
+ *
+ * Listening elsewhere than on this computer (a non-loopback --listen / MONSTER_PROXY_LISTEN) only with LAN mode on
+ * (then device passwords are needed from elsewhere) or in a container (MONSTER_PROXY_CONTAINER=1). --listen and
+ * MONSTER_PROXY_LISTEN must agree when both are given.
  */
 object Main {
-    const val VERSION = "0.2.0"
+    const val VERSION = "0.3.0"
     const val HTTP_PORT = 8380
     const val LDAP_PORT = 3890
 
     @JvmStatic
     fun main(args: Array<String>) {
+        Http.tune()
+        try {
+            run(args)
+        } catch (e: IllegalStateException) {
+            // the state folder refused (State.checkDirectory) and the like
+            fail(e.message ?: e.toString())
+        }
+    }
+
+    private fun run(args: Array<String>) {
         val rest = args.toMutableList()
         fun option(name: String): String? {
             val i = rest.indexOf(name)
@@ -41,7 +58,11 @@ object Main {
         val port = option("--port")?.toIntOrNull() ?: System.getenv("MONSTER_PROXY_PORT")?.toIntOrNull() ?: HTTP_PORT
         val ldapPort = option("--ldap-port")?.toIntOrNull() ?: System.getenv("MONSTER_PROXY_LDAP_PORT")?.toIntOrNull() ?: LDAP_PORT
         val server = option("--server") ?: System.getenv("MONSTER_SERVER")?.takeIf { it.isNotBlank() } ?: System.getenv("MONSTER_URL")?.takeIf { it.isNotBlank() } ?: Proxy.SERVER
-        val listen = option("--listen") ?: System.getenv("MONSTER_PROXY_LISTEN")?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+        val envListen = System.getenv("MONSTER_PROXY_LISTEN")?.trim()?.takeIf { it.isNotEmpty() }
+        val cliListen = option("--listen")
+        if (cliListen != null && envListen != null && cliListen != envListen) fail("--listen $cliListen differs from MONSTER_PROXY_LISTEN=$envListen; give one of them")
+        val listen = cliListen ?: envListen ?: "127.0.0.1"
+        val pagePort = port
         // company mode (CompanyMode): the bridge's port and the pull interval
         companyOptions = CompanyMode.Options.fromEnvironment(option("--bridge-port")?.toIntOrNull(), listen, option("--pull-minutes")?.toIntOrNull())
         lanOptions = LanCli.options(rest, ::option)
@@ -52,6 +73,13 @@ object Main {
             "version", "--version" -> println("monster-proxy $VERSION")
             "help", "--help", "-h" -> println(USAGE)
             "password" -> println(State(stateDir).localPassword())
+            "page" -> {
+                val st = State(stateDir)
+                println("Status page  http://127.0.0.1:$pagePort/")
+                println("User         ${State.ADMIN_USER}")
+                println("Password     ${st.adminPassword()}")
+                println("(the programs use the user ${State.USER} and the local password: java -jar monster-proxy.jar password)")
+            }
             "set-key" -> {
                 val key = startKey() ?: (System.console()?.readPassword("Proxy key (mcp_…) or company API key (mcm_…): ")?.let { String(it) }
                     ?: readlnOrNull()) ?: fail("no key given")
@@ -85,9 +113,26 @@ object Main {
         }
     }
 
+    /** 127.x, ::1, localhost. */
+    fun loopback(address: String): Boolean = address == "localhost" || address == "::1" || address == "[::1]" ||
+        (address.startsWith("127.") && Access.literal(address)?.isLoopbackAddress == true)
+
     private fun serve(state: State, server: String, listen: String, port: Int, ldapPort: Int) {
-        if (!listen.startsWith("127.") && listen != "::1" && listen != "localhost" && System.getenv("MONSTER_PROXY_LISTEN") == null) {
-            fail("phase 1 listens on this computer only (127.0.0.1)")
+        // the listeners: 127.0.0.1; elsewhere only in a container (its gateway is the host) or with LAN mode on
+        LanCli.apply(lanOptions, state.dir)
+        var gateways = emptySet<java.net.InetAddress>()
+        if (!loopback(listen)) {
+            when {
+                container() -> {
+                    gateways = Access.defaultGateways()
+                    System.err.println("monster-proxy: container mode (MONSTER_PROXY_CONTAINER=1): listening on $listen; clients from the container's gateway " +
+                        "${gateways.joinToString(", ") { it.hostAddress }.ifEmpty { "(none found: only this container itself)" }} count as this computer " +
+                        "while LAN mode is off. Publish the ports on 127.0.0.1 only (-p 127.0.0.1:8380:8380).")
+                }
+                LanSettings.load(state.dir).enabled -> System.err.println("monster-proxy: listening on $listen with LAN mode: clients there need a device password.")
+                else -> fail("listening on $listen needs LAN mode (--lan; then clients there need a device password) or, in a container, MONSTER_PROXY_CONTAINER=1. " +
+                    "Without them it listens on this computer only (127.0.0.1).")
+            }
         }
         val proxy = Proxy(state, server, companyOptions = companyOptions)
         startKey()?.takeIf { it.trim() != state.proxyKey() }?.let {
@@ -98,8 +143,7 @@ object Main {
             }
         }
         // the listeners (Network): 127.0.0.1, and in LAN mode HTTPS/LDAPS on the LAN with device passwords
-        LanCli.apply(lanOptions, state.dir)
-        val net = Network(proxy, listen, port, ldapPort, containerTrust = !listen.startsWith("127.") && listen != "::1" && listen != "localhost")
+        val net = Network(proxy, listen, port, ldapPort, gateways)
         net.start()
         val httpBound = net.httpBound
         val ldapBound = net.ldapBound
@@ -123,10 +167,12 @@ object Main {
             println("  company mode ${c.name ?: ""} (key mcm_${c.keyId}…), pulls every ${company.minutes()} minutes")
             println("  bridge       ${c.bridge ?: c.bridgeError ?: "off"}  (Authorization: Bearer <token from the status page or MONSTER_BRIDGE_TOKEN>)")
         }
-        println("  user         ${State.USER}")
-        println("  password     java -jar monster-proxy.jar password  (or the file ${File(state.dir, State.PASSWORD)})")
+        println("  status page  user ${State.ADMIN_USER}, password: java -jar monster-proxy.jar page  (or the file ${File(state.dir, State.ADMIN_PASSWORD)})")
+        println("  programs     user ${State.USER}, password: java -jar monster-proxy.jar password  (or the file ${File(state.dir, State.PASSWORD)}); read-only")
+        if (gateways.isNotEmpty()) println("  container    trusting the gateway ${gateways.joinToString(", ") { it.hostAddress }} as this computer (MONSTER_PROXY_CONTAINER=1)")
         if (!proxy.hasKey()) println("  no proxy key yet: paste it on the status page")
         state.localPassword()
+        state.adminPassword()
         Thread.currentThread().join()
     }
 
@@ -134,6 +180,8 @@ object Main {
     private var lanOptions = LanCli.Options(false, false, null, null, null, null, null)
 
     /** The key from the environment: MONSTER_PROXY_KEY, else MONSTER_API_KEY (the bridge image's env file works as is). */
+    private fun container() = System.getenv("MONSTER_PROXY_CONTAINER")?.trim()?.lowercase() in setOf("1", "true", "yes", "on")
+
     private fun startKey(): String? = System.getenv("MONSTER_PROXY_KEY")?.takeIf { it.isNotBlank() } ?: System.getenv("MONSTER_API_KEY")?.takeIf { it.isNotBlank() }
 
     private fun fail(message: String): Nothing {
@@ -141,7 +189,7 @@ object Main {
         exitProcess(2)
     }
 
-    private const val USAGE = """usage: java -jar monster-proxy.jar [serve|set-key|password|sync|version] [--state DIR] [--port N] [--ldap-port N (0: off)] [--server URL]
+    private const val USAGE = """usage: java -jar monster-proxy.jar [serve|set-key|password|page|sync|version] [--state DIR] [--port N] [--ldap-port N (0: off)] [--server URL] [--listen ADDRESS]
        LAN: [--lan] [--lan-plain] [--https-port N] [--ldaps-port N] [--lan-address A] [--tls-chain PEM --tls-key PEM]; devices | device-add NAME | device-revoke ID
        company mode (key mcm_…): [--bridge-port N (default 8080, 0: off)] [--pull-minutes N (5 to 10080, default 15)]"""
 }

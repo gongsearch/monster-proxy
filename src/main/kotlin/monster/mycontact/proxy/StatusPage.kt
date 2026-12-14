@@ -5,11 +5,20 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * The status page (http://127.0.0.1:<port>/): set the proxy key, choose the address books, the CardDAV and LDAP
- * addresses with the local password for the programs, the last sync and errors. Plain HTML, no scripts.
+ * The status page (http://127.0.0.1:<port>/, user [State.ADMIN_USER] with the admin password): set the proxy key,
+ * choose the address books, the CardDAV and LDAP addresses with the local password for the programs, the last sync,
+ * the copy's age and errors. Plain HTML, no scripts. Messages after a form are kept here and named in the address by
+ * a random id (never text from the address: another site could put anything there).
  */
 class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, private val net: Network? = null) {
     private val lan = net?.let { LanPage(it) }
+    private val flashes = Flashes()
+
+    /** Keeps [message] for the page after the redirect; returns its id. */
+    fun flash(message: String): String = flashes.keep(message)
+
+    /** The message of [id] (once), or null. */
+    fun takeFlash(id: String?): String? = id?.let { flashes.take(it) }
 
     @Volatile var httpPort: Int = 0
 
@@ -38,6 +47,10 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         out.append("Read-only: change contacts in the app or on the web.</p>")
         if (message != null) out.append("<p class=\"ok\">${h(message)}</p>")
         if (st.error != null) out.append("<p class=\"err\">${h(st.error)}</p>")
+        if (proxy.company == null) {
+            st.notice?.let { out.append("<p class=\"err\">${h(it)}</p>") }
+            ageWarning(st.at, st.expires, "sync")?.let { out.append("<p class=\"err\">${h(it)}</p>") }
+        }
 
         // company mode (CompanyPage) shows its own state and key in place of the private mode's
         val company = proxy.company
@@ -45,7 +58,7 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         out.append("<h2>State</h2><table>")
         out.append("<tr><td>Server</td><td><code>${h(proxy.serverUrl)}</code></td></tr>")
         out.append("<tr><td>Proxy key</td><td>${if (st.keyId != null) "<code>mcp_${h(st.keyId)}…</code>" else "none yet"}</td></tr>")
-        out.append("<tr><td>Contacts</td><td>${if (st.at != null) "as of ${h(time(st.at))}, ${v.snapshot!!.cards.size} cards" else "not synced yet"}" +
+        out.append("<tr><td>Contacts</td><td>${if (st.at != null && v.snapshot != null) "as of ${h(time(st.at))} (${h(age(st.at))} old), ${v.snapshot.cards.size} cards" else "none"}" +
             "${if (st.syncing) " (syncing now)" else ""}</td></tr>")
         out.append("<tr><td>Live updates</td><td>${if (st.live) "connected" else "not connected (syncs every 5 minutes)"}</td></tr>")
         v.snapshot?.problems?.takeIf { it.isNotEmpty() }?.let { p -> out.append("<tr><td>Not readable now</td><td>${p.joinToString("<br>") { h(it) }}</td></tr>") }
@@ -74,7 +87,9 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
             out.append(form("/books", boxes.toString(), "Save"))
         }
 
-        out.append("<h2>For your programs</h2><table>")
+        out.append("<h2>For your programs</h2><p>The local password only reads contacts (CardDAV, LDAP, desk phones on this computer); ")
+        out.append("it does not open this page, which takes the user <code>${State.ADMIN_USER}</code> and the admin password ")
+        out.append("(<code>monster-proxy page</code> prints it).</p><table>")
         out.append("<tr><td>User</td><td><code>${State.USER}</code></td></tr>")
         out.append("<tr><td>Password</td><td><code>${h(proxy.state.localPassword())}</code></td></tr>")
         out.append("<tr><td>CardDAV</td><td><code>$base/dav/</code> (or <code>$base/</code>, found through /.well-known/carddav)</td></tr>")
@@ -92,7 +107,7 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         lan?.let { out.append(it.render(csrf, shown)) }
 
         if (st.keyId != null) {
-            out.append("<h2>Remove</h2><p>Forgets the proxy key and deletes the local copy of your contacts from this computer.</p>")
+            out.append("<h2>Remove</h2><p>Forgets the proxy key and deletes the local copy of your contacts, the learnt keys, the chosen address books and the local password from this computer.</p>")
             out.append(form("/forget", "", "Forget the key and the copy"))
         }
         out.append("<p><small>State folder: <code>${h(proxy.state.dir.absolutePath)}</code></small></p></body></html>")
@@ -129,11 +144,48 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         else -> "?"
     }
 
-    /** "Add a device": the query that shows its password once. */
-    fun addDevice(form: Map<String, List<String>>): String = lan?.addDevice(form) ?: "m=LAN+mode+is+not+available+here"
+    /** "Add a device": the query that shows its password once (or a message). */
+    fun addDevice(form: Map<String, List<String>>): String = lan?.addDevice(form) { flash(it) } ?: ("m=" + flash("LAN mode is not available here"))
 
     companion object {
+        private const val DAY = 86_400_000L
+
+        /** "5 minutes", "3 hours", "2 days". */
+        fun age(at: Long, now: Long = System.currentTimeMillis()): String {
+            val d = (now - at).coerceAtLeast(0)
+            return when {
+                d < 3_600_000L -> "${d / 60_000L} minutes"
+                d < 2 * DAY -> "${d / 3_600_000L} hours"
+                else -> "${d / DAY} days"
+            }
+        }
+
+        /** A warning once the copy is a day old: when it will be deleted unless a [what] (sync, pull) works before. */
+        fun ageWarning(at: Long?, expires: Long?, what: String, now: Long = System.currentTimeMillis()): String? {
+            if (at == null || expires == null || now - at < DAY) return null
+            return "No $what has worked for ${age(at, now)}: the local copy is served as of ${Proxy.day(at)} and deleted on ${Proxy.day(expires)} " +
+                "(then nothing is served) unless a $what works before."
+        }
+
         const val ADD_DEVICE = "/device"
         val ACTIONS = setOf("/key", "/books", "/sync", "/password", "/forget", ADD_DEVICE) + LanPage.ACTIONS + CompanyPage.ACTIONS
     }
+}
+
+/** Messages for the page after a form: kept for 10 minutes under a random id, shown once. */
+class Flashes {
+    private class Entry(val text: String, val at: Long)
+    private val map = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+    private val random = java.security.SecureRandom()
+
+    fun keep(text: String): String {
+        val now = System.currentTimeMillis()
+        map.entries.removeIf { now - it.value.at > 600_000L }
+        if (map.size > 1000) map.clear()
+        val id = ByteArray(12).also { random.nextBytes(it) }.let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+        map[id] = Entry(text.take(500), now)
+        return id
+    }
+
+    fun take(id: String): String? = map.remove(id)?.takeIf { System.currentTimeMillis() - it.at <= 600_000L }?.text
 }

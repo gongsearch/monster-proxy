@@ -77,6 +77,71 @@ class StateTest {
     }
 
     @Test
+    fun trustFailsClosed() {
+        val d = dir()
+        val state = State(d)
+        val k = key()
+        assertNull(state.loadTrust(k))
+        state.saveTrust(k, State.Trust("u1", mapOf("bob" to "fp1"), setOf("mb1")))
+        val t = state.loadTrust(k)!!
+        assertEquals(mapOf("bob" to "fp1"), t.pins)
+        assertEquals(setOf("mb1"), t.signed)
+        assertEquals("rw-------", perms(File(d, State.TRUST)))
+        // damaged or another key: refused (thrown), never taken as empty
+        try {
+            state.loadTrust(key())
+            fail("must fail closed")
+        } catch (_: State.TrustDamaged) {
+        }
+        // a damaged copy is noted for the status page
+        File(d, State.COPY).writeBytes(ByteArray(64))
+        assertNull(state.loadCopy(k))
+        assertTrue(state.copyProblem!!.contains("damaged"))
+    }
+
+    @Test
+    fun stateFolderChecked() {
+        val d = dir()
+        Files.setPosixFilePermissions(d.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+        State(d)
+        assertEquals("rwx------", perms(d))
+        Files.setPosixFilePermissions(d.toPath(), PosixFilePermissions.fromString("rwxrwx---"))
+        try {
+            State(d)
+            fail("a group-writable folder is refused")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("writable by other users"))
+        }
+    }
+
+    @Test
+    fun forgetRemovesTheAccountsFiles() {
+        val d = dir()
+        val state = State(d)
+        state.localPassword()
+        val admin = state.adminPassword()
+        state.chooseBooks(setOf("b"))
+        File(d, State.MARKS).writeText("{}")
+        state.saveTrust(key(), State.Trust("u", emptyMap(), emptySet()))
+        state.forgetAccount(privateMode = true)
+        for (f in listOf(State.PASSWORD, State.CONFIG, State.MARKS, State.TRUST)) assertFalse(f, File(d, f).exists())
+        assertEquals(admin, state.adminPassword())
+    }
+
+    @Test
+    fun tombstonesExpire() {
+        val log = ChangeLog.fresh()
+        val t0 = 1_000_000L
+        log.advance(Fixtures.snapshot(Fixtures.anna, Fixtures.bert), t0)
+        val t = log.token()
+        log.advance(Fixtures.snapshot(Fixtures.anna), t0 + 1000)
+        assertEquals(emptyList<String>() to listOf("o-bert.vcf"), log.changes(Fixtures.WORK, log.since(t)!!))
+        log.expire(t0 + 1000 + ChangeLog.GONE_DAYS * 86_400_000L + 1)
+        assertNull("older tokens are refused once the tombstone is gone", log.since(t))
+        assertFalse(log.toJson().toString().contains("bert"))
+    }
+
+    @Test
     fun tokensSurviveARestart() {
         val log = ChangeLog.fresh()
         log.advance(Fixtures.snapshot(Fixtures.anna))

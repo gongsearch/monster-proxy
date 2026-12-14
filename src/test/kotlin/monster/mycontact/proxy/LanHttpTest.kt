@@ -67,13 +67,14 @@ class LanHttpTest {
         lan = LanSettings(enabled = true)
         val (dev, pw) = devices.add("Phone")
         val localPw = basic(state.localPassword())
-        // the status page: this computer only, local password only, named as this computer
-        assertEquals(200, req("/", local, localPw, method = "GET").status)
-        assertEquals(403, req("/", phone, localPw, "$lanIp:8443", "GET").status)
-        assertEquals(403, req("/", phone, basic(pw), "$lanIp:8443", "GET").status)
-        assertEquals(403, req("/", local, basic(pw), method = "GET").status)
-        assertEquals(403, req("/", local, localPw, "$lanIp:8380", "GET").status)
-        assertEquals(403, req("/password", phone, localPw, "$lanIp:8443", "POST").status)
+        val admin = basic(state.adminPassword(), State.ADMIN_USER)
+        // the status page: this computer only, the admin password only, named as this computer
+        assertEquals(200, req("/", local, admin, method = "GET").status)
+        assertEquals(401, req("/", local, localPw, method = "GET").status)
+        assertEquals(403, req("/", phone, admin, "$lanIp:8443", "GET").status)
+        assertEquals(401, req("/", local, basic(pw), method = "GET").status)
+        assertEquals(403, req("/", local, admin, "$lanIp:8380", "GET").status)
+        assertEquals(403, req("/password", phone, admin, "$lanIp:8443", "POST").status)
         // CardDAV: the local password from this computer only; device passwords from anywhere
         assertEquals(401, req("/dav/", phone, localPw, "$lanIp:8443").status)
         assertEquals(207, req("/dav/", phone, basic(pw), "$lanIp:8443").status)
@@ -97,9 +98,45 @@ class LanHttpTest {
         // the others are not
         assertEquals(207, req("/dav/", phone, basic(pw), "$lanIp:8443").status)
         assertEquals(207, req("/dav/", local, basic(state.localPassword())).status)
+        // this computer is never locked out by others on it (another user guessing): no limit from loopback
+        repeat(Limiter.MAX_FAILURES + 5) { assertEquals(401, req("/dav/", local, basic("guess$it")).status) }
+        assertEquals(207, req("/dav/", local, basic(state.localPassword())).status)
         // requests without credentials (clients ask once without) do not count
         repeat(50) { assertEquals(401, req("/dav/", phone, null, "$lanIp:8443").status) }
         assertEquals(207, req("/dav/", phone, basic(pw), "$lanIp:8443").status)
+    }
+
+    @Test
+    fun containerGatewayOnly() {
+        val gw = InetAddress.getByName("172.17.0.1")
+        val a = Access(state, devices, { lan }, setOf(gw))
+        assertTrue(a.trusted(gw))
+        assertFalse(a.trusted(InetAddress.getByName("172.17.0.5")))
+        assertFalse(a.trusted(phone))
+        assertFalse(a.limited(gw))
+        lan = LanSettings(enabled = true)
+        assertFalse("LAN mode: the gateway is the LAN's router", a.trusted(gw))
+        lan = LanSettings()
+        // the routing table: the default route's gateway, little-endian hex
+        val dir = Files.createTempDirectory("route").toFile()
+        val route = java.io.File(dir, "route").apply {
+            writeText("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+                "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
+                "eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n")
+        }
+        assertEquals(setOf(gw), Access.defaultGateways(route, java.io.File(dir, "none")))
+        assertFalse(Main.loopback("0.0.0.0"))
+        assertTrue(Main.loopback("127.0.0.1") && Main.loopback("::1") && Main.loopback("localhost"))
+    }
+
+    @Test
+    fun ipv6HostAsAddress() {
+        val v6 = Access.lanAddresses().firstOrNull { it is java.net.Inet6Address } ?: return
+        lan = LanSettings(enabled = true)
+        // the same address written in full: compared as an address
+        val full = (v6 as java.net.Inet6Address).address.toList().chunked(2).joinToString(":") { "%02x%02x".format(it[0], it[1]) }
+        assertTrue(access.hostAllowed("[$full]:8443"))
+        assertFalse(access.hostAllowed("[2001:db8::dead]:8443"))
     }
 
     @Test
@@ -122,7 +159,7 @@ class LanHttpTest {
 
     @Test
     fun devicesOnThePage() {
-        val localPw = basic(state.localPassword())
+        val localPw = basic(state.adminPassword(), State.ADMIN_USER)
         fun post(path: String, body: String) = http.route(CardDav.Request("POST", path, mapOf("Host" to "127.0.0.1:8380", "Authorization" to localPw), "csrf=${http.csrf}&$body"), null, local)
         // without a Network the page has no LAN part; Http still refuses forms without the token
         assertEquals(403, http.route(CardDav.Request("POST", "/device", mapOf("Host" to "127.0.0.1:8380", "Authorization" to localPw), "label=x"), null, local).status)

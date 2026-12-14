@@ -19,7 +19,8 @@ import java.security.MessageDigest
  * the card are left out), the name parts of the asked name type (name: p g m f s, company: c lf), without
  * attestations. A customer who stops sharing is not in the pull, so their card is gone; a withdrawn value is missing
  * from the card, so it is gone from the vCard. A customer whose data cannot be read right now (contact null: a key
- * being renewed) keeps the last state, as in private mode.
+ * being renewed) keeps the last state, as in private mode, but only the fields the requests still ask for (a field
+ * declined or no longer asked goes at once) and for at most [Snapshot.KEEP_UNREADABLE] (30 days).
  */
 object CompanyCards {
     const val CUSTOMERS = "customers"
@@ -49,6 +50,7 @@ object CompanyCards {
         for (c in pull.customers) byUser.getOrPut(c.userId) { ArrayList() }.add(c)
         val cards = ArrayList<Card>()
         val problems = ArrayList<String>()
+        val kept = LinkedHashMap<String, Long>()
         val previousCards = previous?.cards?.groupBy { it.name } ?: emptyMap()
 
         for ((user, entries) in byUser) {
@@ -57,10 +59,27 @@ object CompanyCards {
             for (b in books) collections.putIfAbsent(b.id, b)
             val contact = entries.firstNotNullOfOrNull { it.contact }
             if (contact == null) {
-                // not readable right now: the last state stays (unavailable is not withdrawn, PROTOCOL.md §8.1)
-                val ids = setOf(CUSTOMERS) + books.map { it.id }
-                previousCards[cardName(user)]?.filter { it.collections.any { c -> c in ids } }?.let { cards.addAll(it) }
-                problems.add("A customer's data cannot be read right now ($user)")
+                // not readable right now: the last state stays (unavailable is not withdrawn, PROTOCOL.md §8.1), with
+                // the fields asked now only, for at most KEEP_UNREADABLE
+                val name = cardName(user)
+                val since = previous?.kept?.get(name) ?: now
+                val last = previousCards[name].orEmpty()
+                if (last.isEmpty() || now - since >= Snapshot.KEEP_UNREADABLE) {
+                    problems.add("A customer's data cannot be read right now ($user)" + if (last.isNotEmpty()) "; the last state is no longer kept (30 days)" else "")
+                    continue
+                }
+                for (card in last) {
+                    val book = card.collections.firstOrNull() ?: continue
+                    val fields = when {
+                        book == CUSTOMERS -> entries.flatMap { it.fields }
+                        perRequest -> entries.filter { it.request != null && requestBook(it.request!!).id == book }.flatMap { it.fields }
+                        else -> continue
+                    }
+                    val c = given(card.contact, fields)
+                    if (c.length() > 0) cards.add(Card(card.name, card.uid, c, null, card.collections, card.categories))
+                }
+                kept[name] = since
+                problems.add("A customer's data cannot be read right now ($user); the last state is kept since ${java.time.Instant.ofEpochMilli(since).toString().substring(0, 10)}, at most 30 days")
                 continue
             }
             val all = given(contact, entries.flatMap { it.fields })
@@ -73,7 +92,7 @@ object CompanyCards {
                 }
             }
         }
-        return Snapshot(now, userId, title, collections.values.toList(), cards, emptyMap(), emptyMap(), problems)
+        return Snapshot(now, userId, title, collections.values.toList(), cards, emptyMap(), emptyMap(), problems, kept)
     }
 
     private fun uid(user: String) = "mycontact-c-$user"

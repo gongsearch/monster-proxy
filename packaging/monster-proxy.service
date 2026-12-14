@@ -3,7 +3,11 @@
 #   (adjust ExecStart to where the jar or the installed program is)
 #   systemctl --user daemon-reload && systemctl --user enable --now monster-proxy
 #   loginctl enable-linger "$USER"     # optional: run also while you are not logged in
-# The state folder is ~/.local/state/monster-proxy (0700); the status page is http://127.0.0.1:8380/.
+# The state folder is %S/monster-proxy, i.e. $XDG_STATE_HOME/monster-proxy or ~/.local/state/monster-proxy (0700);
+# systemd creates it (StateDirectory) and the program is told so (MONSTER_STATE_DIR). Another folder: change both
+# Environment=MONSTER_STATE_DIR and ReadWritePaths (ProtectSystem=strict and ProtectHome=read-only make everything else
+# read-only).
+# The status page is http://127.0.0.1:8380/. Check the unit with: systemd-analyze --user verify monster-proxy.service
 [Unit]
 Description=monster-proxy: mycontact.monster contacts over CardDAV and LDAP on this computer
 After=network-online.target
@@ -16,12 +20,21 @@ Type=simple
 ExecStart=/opt/monster-proxy/bin/monster-proxy serve
 Restart=on-failure
 RestartSec=10
+StateDirectory=monster-proxy
+StateDirectoryMode=0700
+Environment=MONSTER_STATE_DIR=%S/monster-proxy
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateUsers=yes
 ProtectSystem=strict
-ReadWritePaths=%h/.local/state/monster-proxy
+ProtectHome=read-only
+ReadWritePaths=%S/monster-proxy
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=default.target
