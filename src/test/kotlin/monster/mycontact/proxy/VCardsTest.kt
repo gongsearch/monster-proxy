@@ -85,4 +85,30 @@ class VCardsTest {
         assertTrue(text.contains("UID:client-chosen"))
         assertFalse(text.contains("UID:ours"))
     }
+
+    /**
+     * Nickname, phonetic name, social media, messengers, bank accounts, payment handles and more dates (API
+     * docs/profile-fields-draft.md §3): the lines of the shared vectors (the app's copy of the API repo's
+     * dev/profile-fields-vectors.json), and what the app's Vcard reads back from a card written here (a CardDAV round trip).
+     */
+    @Test
+    fun profileFields() {
+        // the proxy's own copy (test resources), so the public repository's build has it too
+        val vectors = JSONObject(VCardsTest::class.java.getResource("/profile-fields-vectors.json")!!.readText())
+        val case = vectors.getJSONArray("vcard").getJSONObject(0)
+        val profile = case.getJSONObject("profile")
+        val lines = unfolded(VCards.toVcard(profile, "u", emptyList(), null)).split("\r\n")
+        for (i in 0 until case.getJSONArray("lines").length()) {
+            val line = case.getJSONArray("lines").getString(i)
+            assertTrue(line, line in lines)
+        }
+        val v4 = unfolded(VCards.toVcard(profile, "u", emptyList(), null, "4.0")).split("\r\n")
+        assertTrue(v4.toString(), "X-ANNIVERSARY:20100612" in v4 && "date1.X-ABDATE:--0726" in v4)
+        for (card in listOf(VCards.toVcard(profile, "u", emptyList(), null), VCards.toVcard(profile, "u", emptyList(), null, "4.0"))) {
+            val back = monster.mycontact.android.e2e.Vcard.parseVcards(card).contacts.single()
+            for (list in listOf("sm", "im", "ba", "pa", "e")) assertEquals(list, profile.getJSONArray(list).length(), back.getJSONArray(list).length())
+            assertEquals("Muster;Meier", back.getJSONObject("n").getString("pf"))
+            assertEquals("Annie", back.getString("nk"))
+        }
+    }
 }

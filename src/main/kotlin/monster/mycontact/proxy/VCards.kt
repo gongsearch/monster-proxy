@@ -76,9 +76,68 @@ object VCards {
         val n = c.optJSONObject("n")
         val company = if (s(n, "c").isEmpty()) "" else join(" ", s(n, "c"), s(n, "lf"))
         val person = join(" ", s(n, "p"), s(n, "g"), s(n, "m"), s(n, "f"), s(n, "s"))
-        val fn = company.ifEmpty { person }.ifEmpty { s(c, "nk") }
+        val fn = company.ifEmpty { person }.ifEmpty { nickname(c) }
         if (fn.isNotEmpty()) return fn
         return s(first(c, "p"), "n").ifEmpty { s(first(c, "m"), "a") }
+    }
+
+    /** The nickname: own contacts keep it in nk, a profile (what others share) in n.nn. */
+    private fun nickname(c: JSONObject): String = s(c, "nk").ifEmpty { s(c.optJSONObject("n"), "nn") }
+
+    /** A parameter value: in double quotes when it holds ; : or , (double quotes cannot be in it). */
+    private fun param(value: String): String {
+        val v = controlFree(value).replace("\n", " ").replace("\"", "")
+        return if (v.any { it == ';' || it == ':' || it == ',' }) "\"$v\"" else v
+    }
+
+    /** The type of an entry as written: the label for Custom. */
+    private fun typeName(e: JSONObject): String = if (s(e, "t") == "Custom") s(e, "l") else s(e, "t")
+
+    /**
+     * Social media, messengers, bank accounts and payment handles (API docs/profile-fields-draft.md §3), as the app's and
+     * the web's export write them.
+     */
+    private fun writeNewer(c: JSONObject, lines: MutableList<String>) {
+        for (x in Json.objects(c.optJSONArray("sm"))) {
+            if (s(x, "u").isEmpty()) continue
+            lines.add("X-SOCIALPROFILE;TYPE=" + param(if (s(x, "t") == "Custom") s(x, "l") else s(x, "t").lowercase(Locale.ROOT)) + ":" + esc(s(x, "u")))
+        }
+        for (x in Json.objects(c.optJSONArray("im"))) {
+            if (s(x, "h").isEmpty()) continue
+            val scheme = when (s(x, "t")) {
+                "XMPP" -> "xmpp"
+                "Matrix" -> "matrix"
+                else -> "x-apple"
+            }
+            lines.add("IMPP;X-SERVICE-TYPE=" + param(typeName(x)) + ":" + scheme + ":" + esc(s(x, "h")))
+        }
+        var bank = 0
+        for (b in Json.objects(c.optJSONArray("ba"))) {
+            if (listOf("ib", "bi", "ho", "bn").all { s(b, it).isEmpty() }) continue
+            bank++
+            for ((key, prop) in listOf("ib" to "X-IBAN", "bi" to "X-BIC", "ho" to "X-ACCOUNT-HOLDER", "bn" to "X-BANK-NAME")) {
+                if (s(b, key).isNotEmpty()) lines.add("bank$bank.$prop:" + esc(s(b, key)))
+            }
+            lines.add("bank$bank.X-ABLabel:" + esc(if (s(b, "t") == "Custom") s(b, "l") else s(b, "t").lowercase(Locale.ROOT)))
+        }
+        var pay = 0
+        for (x in Json.objects(c.optJSONArray("pa"))) {
+            if (s(x, "v").isEmpty()) continue
+            pay++
+            when (s(x, "t")) {
+                "PayPal" -> lines.addAll(listOf("pay$pay.URL:https://paypal.me/" + esc(s(x, "v")), "pay$pay.X-ABLabel:PayPal"))
+                "Lightning" -> lines.addAll(listOf("pay$pay.URL:lightning:" + esc(s(x, "v")), "pay$pay.X-ABLabel:Lightning"))
+                else -> lines.addAll(listOf("pay$pay.X-PAYMENT:" + esc(s(x, "v")), "pay$pay.X-ABLabel:" + esc(s(x, "l"))))
+            }
+        }
+    }
+
+    /** A date's parameters and value as BDAY is written for the version: 4.0 basic format, 3.0 VALUE=date or Apple's year 1604. */
+    private fun dateValue(d: String, v4: Boolean): String = when {
+        v4 && d.startsWith("--") -> ":--" + d.substring(2).replace("-", "")
+        v4 -> ":" + d.replace("-", "")
+        d.startsWith("--") -> ";X-APPLE-OMIT-YEAR=1604:1604-" + d.substring(2)
+        else -> ";VALUE=date:$d"
     }
 
     /** A photo for a card: its bytes and media type (image/jpeg or image/png). */
@@ -100,7 +159,9 @@ object VCards {
         lines.add("FN:" + esc(formattedName(c)))
         lines.add("N:" + listOf("f", "g", "m", "p", "s").joinToString(";") { esc(s(n, it)) })
         if (v4 && company.isNotEmpty()) lines.add("KIND:org")
-        if (s(c, "nk").isNotEmpty()) lines.add("NICKNAME:" + esc(s(c, "nk")))
+        if (nickname(c).isNotEmpty()) lines.add("NICKNAME:" + esc(nickname(c)))
+        if (s(n, "pg").isNotEmpty()) lines.add("X-PHONETIC-FIRST-NAME:" + esc(s(n, "pg")))
+        if (s(n, "pf").isNotEmpty()) lines.add("X-PHONETIC-LAST-NAME:" + esc(s(n, "pf")))
         val org = first(c, "o")
         val orgName = company.ifEmpty { s(org, "c") }
         if (orgName.isNotEmpty()) lines.add("ORG:" + esc(orgName) + (if (s(org, "d").isEmpty()) "" else ";" + esc(s(org, "d"))))
@@ -136,6 +197,7 @@ object VCards {
             if (s(w, "t") == "Custom") custom("URL:" + esc(s(w, "u")), s(w, "l"))
             else lines.add("URL" + (if (s(w, "t") == "Work") ";TYPE=" + types("WORK") else "") + ":" + esc(s(w, "u")))
         }
+        writeNewer(c, lines)
         for (cp in Json.objects(c.optJSONArray("cp"))) {
             val label = join(" – ", s(cp, "l").ifEmpty { s(cp, "t") }, s(cp, "nm"))
             if (s(cp, "p").isNotEmpty()) custom("TEL:" + esc(s(cp, "p")), label)
@@ -145,13 +207,22 @@ object VCards {
             if (s(e, "t") != "Birthday") continue
             val d = s(e, "d")
             if (!BDAY.matches(d)) continue // a date, nothing else, goes into the line
-            lines.add(when {
-                v4 && d.startsWith("--") -> "BDAY:--" + d.substring(2).replace("-", "")
-                v4 -> "BDAY:" + d.replace("-", "")
-                d.startsWith("--") -> "BDAY;X-APPLE-OMIT-YEAR=1604:1604-" + d.substring(2)
-                else -> "BDAY;VALUE=date:$d"
-            })
+            lines.add("BDAY" + dateValue(d, v4))
             break
+        }
+        // more dates: an anniversary as X-ANNIVERSARY, one with a label as an Apple date with its label
+        var date = 0
+        for (e in Json.objects(c.optJSONArray("e"))) {
+            val d = s(e, "d")
+            if (!BDAY.matches(d)) continue
+            when (s(e, "t")) {
+                "Anniversary" -> lines.add("X-ANNIVERSARY" + dateValue(d, v4))
+                "Custom" -> {
+                    date++
+                    lines.add("date$date.X-ABDATE" + dateValue(d, v4))
+                    lines.add("date$date.X-ABLabel:" + esc(s(e, "l")))
+                }
+            }
         }
         if (s(c, "nt").isNotEmpty()) lines.add("NOTE:" + esc(s(c, "nt")))
         if (categories.isNotEmpty()) lines.add("CATEGORIES:" + categories.joinToString(",") { esc(it) })

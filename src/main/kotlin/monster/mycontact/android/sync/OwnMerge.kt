@@ -9,7 +9,7 @@ import org.json.JSONObject
  */
 object OwnMerge {
 
-    private val LISTS = listOf("p", "m", "a", "w", "o", "e")
+    private val LISTS = listOf("p", "m", "a", "w", "o", "e", "sm", "im", "ba", "pa")
     private val FIELDS = listOf("n", "nk", "nt", "lk", "raw", "ph") + LISTS
 
     /** Digits without "00" or a leading trunk "0": "+49 40 5550" -> "49405550", "040 5550" -> "405550". */
@@ -52,7 +52,12 @@ object OwnMerge {
         "a" -> listOf("s", "pc", "c").joinToString("|") { norm(e.optString(it)) }
         "w" -> norm(e.optString("u")).removePrefix("https://").removePrefix("http://").removeSuffix("/")
         "o" -> norm(e.optString("c"))
-        "e" -> e.optString("t")
+        // one birthday; other dates are the same with the same type, label and day
+        "e" -> if (e.optString("t") == "Birthday") "Birthday" else listOf("t", "l", "d").joinToString("|") { e.optString(it) }
+        "sm" -> norm(e.optString("u"))
+        "im" -> e.optString("t") + "|" + norm(e.optString("h"))
+        "ba" -> monster.mycontact.android.e2e.Contact.normalizeIban(e.optString("ib")).ifEmpty { e.toString() }
+        "pa" -> e.optString("t") + "|" + norm(e.optString("v"))
         else -> e.toString()
     }
 

@@ -32,9 +32,15 @@ object Own {
         "a" to linkedMapOf("t" to 32, "l" to 64, "s" to 200, "pc" to 20, "c" to 100, "r" to 100, "co" to 100, "po" to 100, "ge" to 24),
         "w" to linkedMapOf("t" to 32, "l" to 64, "u" to 512),
         "o" to linkedMapOf("c" to 100, "d" to 100, "j" to 100, "ti" to 100),
-        "e" to linkedMapOf("t" to 32, "d" to 10),
+        "e" to linkedMapOf("t" to 32, "l" to 64, "d" to 10),
+        // docs/profile-fields-draft.md: social media, messengers, bank accounts, payment handles
+        "sm" to linkedMapOf("t" to 32, "l" to 64, "u" to 200),
+        "im" to linkedMapOf("t" to 32, "l" to 64, "h" to 100),
+        "ba" to linkedMapOf("t" to 32, "l" to 64, "ib" to 34, "bi" to 11, "ho" to 100, "bn" to 100),
+        "pa" to linkedMapOf("t" to 32, "l" to 64, "v" to 200),
     )
-    private val NAME = linkedMapOf("g" to 100, "f" to 100, "m" to 100, "p" to 50, "s" to 50, "c" to 100)
+    private val NAME = linkedMapOf("g" to 100, "f" to 100, "m" to 100, "p" to 50, "s" to 50, "c" to 100, "pg" to 100, "pf" to 100)
+    private const val MAX_DATES = 10
     private val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
     private val PHOTO_KEY = Regex("^[A-Za-z0-9+/]{43}=$") // base64 of a 32-byte key
     private val PHOTO_TYPES = setOf("image/jpeg", "image/png")
@@ -98,8 +104,9 @@ object Own {
                 if (!empty) out.put(e)
             }
             if (list == "e") {
-                if (out.length() > 1) return null
-                for (e in Json.objects(out)) if (e.optString("t") != "Birthday" || !Contact.validDate(e.optString("d").trim())) return null
+                val dates = Json.objects(out)
+                if (dates.size > MAX_DATES || dates.count { it.optString("t") == "Birthday" } > 1) return null
+                for (e in dates) if (e.optString("t") !in Contact.DATE_TYPES || !Contact.validDate(e.optString("d").trim())) return null
             }
             if (out.length() > 0) result.put(list, out)
         }

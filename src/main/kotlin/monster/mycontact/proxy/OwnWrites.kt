@@ -236,7 +236,7 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
             "delete more in the app or on the web, or here tomorrow."
 
         /** What a vCard shows of an own contact: these fields come from the card, the rest stays as stored. */
-        private val FIELDS = listOf("n", "p", "m", "a", "w", "o", "e", "nk", "nt")
+        private val FIELDS = listOf("n", "p", "m", "a", "w", "o", "e", "nk", "nt", "sm", "im", "ba", "pa")
 
         /** If-Match / If-None-Match: a list of ETags (weak ones compared as strong) or "*". */
         fun matches(header: String, etag: String): Boolean = header.split(',').map { it.trim().removePrefix("W/") }.any { it == "*" || it == etag }

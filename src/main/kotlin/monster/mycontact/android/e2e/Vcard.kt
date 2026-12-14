@@ -37,14 +37,63 @@ object Vcard {
 
     private fun str(o: JSONObject?, k: String): String = o?.optString(k, "")?.takeIf { it != "null" } ?: ""
 
+    /** A date property's parameters and value as BDAY is written: VALUE=date, or Apple's year 1604 for "no year". */
+    private fun dateValue(d: String): String = if (d.startsWith("--")) ";X-APPLE-OMIT-YEAR=1604:1604-${d.substring(2)}" else ";VALUE=date:$d"
+
+    /** A parameter value: in double quotes when it holds ; : or , (double quotes cannot be in it). */
+    private fun param(value: String): String {
+        val v = value.replace("\"", "")
+        return if (v.any { it == ';' || it == ':' || it == ',' }) "\"$v\"" else v
+    }
+
+    /** Social media, messengers, bank accounts and payment handles (docs/profile-fields-draft.md §3). */
+    private fun writeNewer(c: JSONObject, lines: MutableList<String>) {
+        for (s in Json.objects(c.optJSONArray("sm"))) {
+            if (str(s, "u").isEmpty()) continue
+            lines.add("X-SOCIALPROFILE;TYPE=${param(if (str(s, "t") == "Custom") str(s, "l") else str(s, "t").lowercase())}:${esc(str(s, "u"))}")
+        }
+        for (m in Json.objects(c.optJSONArray("im"))) {
+            if (str(m, "h").isEmpty()) continue
+            val scheme = when (str(m, "t")) {
+                "XMPP" -> "xmpp"
+                "Matrix" -> "matrix"
+                else -> "x-apple"
+            }
+            lines.add("IMPP;X-SERVICE-TYPE=${param(if (str(m, "t") == "Custom") str(m, "l") else str(m, "t"))}:$scheme:${esc(str(m, "h"))}")
+        }
+        var bank = 0
+        for (b in Json.objects(c.optJSONArray("ba"))) {
+            if (listOf("ib", "bi", "ho", "bn").all { str(b, it).isEmpty() }) continue
+            bank++
+            for ((key, prop) in listOf("ib" to "X-IBAN", "bi" to "X-BIC", "ho" to "X-ACCOUNT-HOLDER", "bn" to "X-BANK-NAME")) {
+                if (str(b, key).isNotEmpty()) lines.add("bank$bank.$prop:${esc(str(b, key))}")
+            }
+            lines.add("bank$bank.X-ABLabel:" + esc(if (str(b, "t") == "Custom") str(b, "l") else str(b, "t").lowercase()))
+        }
+        var pay = 0
+        for (x in Json.objects(c.optJSONArray("pa"))) {
+            if (str(x, "v").isEmpty()) continue
+            pay++
+            when (str(x, "t")) {
+                "PayPal" -> lines.addAll(listOf("pay$pay.URL:https://paypal.me/${esc(str(x, "v"))}", "pay$pay.X-ABLabel:PayPal"))
+                "Lightning" -> lines.addAll(listOf("pay$pay.URL:lightning:${esc(str(x, "v"))}", "pay$pay.X-ABLabel:Lightning"))
+                else -> lines.addAll(listOf("pay$pay.X-PAYMENT:${esc(str(x, "v"))}", "pay$pay.X-ABLabel:${esc(str(x, "l"))}"))
+            }
+        }
+    }
+
     fun toVcard(c: JSONObject): String {
         val lines = mutableListOf("BEGIN:VCARD", "VERSION:3.0")
         val n = c.optJSONObject("n") ?: JSONObject()
         val company = if (str(n, "c").isNotEmpty()) listOf(str(n, "c"), str(n, "lf")).filter { it.isNotEmpty() }.joinToString(" ") else ""
-        val fn = company.ifEmpty { listOf("p", "g", "m", "f", "s").map { str(n, it) }.filter { it.isNotEmpty() }.joinToString(" ") }.ifEmpty { str(c, "nk") }
+        // the nickname: own contacts keep it in nk, a profile (and what others share) in n.nn
+        val nickname = str(c, "nk").ifEmpty { str(n, "nn") }
+        val fn = company.ifEmpty { listOf("p", "g", "m", "f", "s").map { str(n, it) }.filter { it.isNotEmpty() }.joinToString(" ") }.ifEmpty { nickname }
         lines.add("FN:" + esc(fn))
         lines.add("N:" + listOf("f", "g", "m", "p", "s").joinToString(";") { esc(str(n, it)) })
-        if (str(c, "nk").isNotEmpty()) lines.add("NICKNAME:" + esc(str(c, "nk")))
+        if (nickname.isNotEmpty()) lines.add("NICKNAME:" + esc(nickname))
+        if (str(n, "pg").isNotEmpty()) lines.add("X-PHONETIC-FIRST-NAME:" + esc(str(n, "pg")))
+        if (str(n, "pf").isNotEmpty()) lines.add("X-PHONETIC-LAST-NAME:" + esc(str(n, "pf")))
         val org = Json.objects(c.optJSONArray("o")).firstOrNull()
         if (company.isNotEmpty() || str(org, "c").isNotEmpty()) {
             lines.add("ORG:" + esc(company.ifEmpty { str(org, "c") }) + if (str(org, "d").isNotEmpty()) ";" + esc(str(org, "d")) else "")
@@ -75,14 +124,23 @@ object Vcard {
             if (str(w, "t") == "Custom") custom("URL", esc(str(w, "u")), str(w, "l"))
             else lines.add("URL${if (str(w, "t") == "Work") ";TYPE=WORK" else ""}:${esc(str(w, "u"))}")
         }
+        writeNewer(c, lines)
         for (cp in Json.objects(c.optJSONArray("cp"))) {
             val label = listOf(str(cp, "l").ifEmpty { str(cp, "t") }, str(cp, "nm")).filter { it.isNotEmpty() }.joinToString(" – ")
             if (str(cp, "p").isNotEmpty()) custom("TEL", esc(str(cp, "p")), label)
             if (str(cp, "m").isNotEmpty()) custom("EMAIL", esc(str(cp, "m")), label)
         }
-        Json.objects(c.optJSONArray("e")).firstOrNull { str(it, "t") == "Birthday" }?.let { b ->
-            val d = str(b, "d")
-            lines.add(if (d.startsWith("--")) "BDAY;X-APPLE-OMIT-YEAR=1604:1604-${d.substring(2)}" else "BDAY;VALUE=date:$d")
+        Json.objects(c.optJSONArray("e")).firstOrNull { str(it, "t") == "Birthday" }?.let { b -> lines.add("BDAY" + dateValue(str(b, "d"))) }
+        var date = 0
+        for (e in Json.objects(c.optJSONArray("e"))) {
+            val d = str(e, "d")
+            if (d.isEmpty()) continue
+            if (str(e, "t") == "Anniversary") lines.add("X-ANNIVERSARY" + dateValue(d))
+            else if (str(e, "t") == "Custom") {
+                date++
+                lines.add("date$date.X-ABDATE" + dateValue(d))
+                lines.add("date$date.X-ABLabel:" + esc(str(e, "l")))
+            }
         }
         if (str(c, "nt").isNotEmpty()) lines.add("NOTE:" + esc(str(c, "nt")))
         for (raw in Json.strings(c.optJSONArray("raw"))) lines.add(raw)
@@ -109,6 +167,7 @@ object Vcard {
     private const val MAX_RAW_LINE = 2000
     private const val MAX_ENTRIES = 50
     private const val MAX_RAW = 200
+    private const val MAX_DATES = 10
 
     // properties that are read into fields (or not worth keeping as lines: a photo is read separately, the rest is regenerated)
     private val KNOWN = setOf("BEGIN", "END", "VERSION", "N", "FN", "NICKNAME", "ORG", "TITLE", "TEL", "EMAIL", "ADR", "URL", "BDAY", "NOTE",
@@ -294,6 +353,17 @@ object Vcard {
     /** One content line; types are upper case, the original line is kept for unknown properties. */
     private class Line(val group: String, val name: String, val params: Map<String, List<String>>, val types: List<String>, val value: String, val line: String)
 
+    /** Splits at separators outside double quotes (a quoted parameter value may hold ; : ,). */
+    private fun splitQuoted(text: String, separator: Char): List<String> {
+        val parts = mutableListOf(StringBuilder())
+        var inQuotes = false
+        for (c in text) {
+            if (c == '"') inQuotes = !inQuotes
+            if (c == separator && !inQuotes) parts.add(StringBuilder()) else parts.last().append(c)
+        }
+        return parts.map { it.toString() }
+    }
+
     private fun parseLine(line: String): Line? {
         var inQuotes = false
         var colon = -1
@@ -305,7 +375,7 @@ object Vcard {
             }
         }
         if (colon < 0) return null
-        val head = line.substring(0, colon).split(";").toMutableList()
+        val head = splitQuoted(line.substring(0, colon), ';').toMutableList()
         var name = head.removeAt(0)
         var group = ""
         if (name.contains('.')) {
@@ -318,7 +388,11 @@ object Vcard {
         for (p in head) {
             val eq = p.indexOf('=')
             val key = (if (eq < 0) "TYPE" else p.substring(0, eq)).uppercase()
-            val values = (if (eq < 0) p else p.substring(eq + 1)).replace("\"", "").split(",")
+            // a quoted TYPE list ("cell,work", vCard 4.0) is a list too; elsewhere (X-SERVICE-TYPE, the TYPE of
+            // X-SOCIALPROFILE, which holds a label) a comma inside quotes belongs to the value
+            val raw = if (eq < 0) p else p.substring(eq + 1)
+            val list = key == "TYPE" && name.uppercase() != "X-SOCIALPROFILE"
+            val values = (if (list) raw.split(',') else splitQuoted(raw, ',')).map { it.replace("\"", "") }
             params[key] = (params[key] ?: emptyList()) + values
             if (key == "TYPE") values.mapTo(types) { it.uppercase() }
         }
@@ -422,6 +496,51 @@ object Vcard {
         return JSONObject().put("t", type).put("data", value)
     }
 
+    // network and messenger names as vCards write them (lower case; Apple's older names too)
+    private val SOCIAL_NAMES: Map<String, String> = Contact.SOCIAL_TYPES.filter { it != "Custom" }.associateBy { it.lowercase() } + ("twitter" to "X")
+    private val MESSENGER_NAMES: Map<String, String> = Contact.MESSENGER_TYPES.filter { it != "Custom" }.associateBy { it.lowercase() } + ("jabber" to "XMPP")
+
+    /** A known type from a name, else Custom with the name as label (none when there is no name). */
+    private fun namedType(names: Map<String, String>, name: String?): JSONObject {
+        val v = cut(name, MAX_LABEL)
+        names[v.lowercase()]?.let { return type(it) }
+        return if (v.isNotEmpty()) type("Custom", v) else type("Custom")
+    }
+
+    private val SCHEME = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):($JS_DOT*)\\z")
+
+    /** IMPP (docs/profile-fields-draft.md §3): the service type, else the scheme says which messenger. */
+    private fun messengerOf(l: Line): JSONObject? {
+        val value = jsTrim(unescape(l.value))
+        val m = SCHEME.find(value)
+        val handle = cut(if (m != null) m.groupValues[2].removePrefix("//") else value, 100)
+        if (handle.isEmpty()) return null
+        val service = l.params["X-SERVICE-TYPE"]?.firstOrNull()
+        return namedType(MESSENGER_NAMES, service?.ifEmpty { null } ?: m?.groupValues?.get(1) ?: "").put("h", handle)
+    }
+
+    private val PAYPAL_URL = Regex("^(https?://)?(www\\.)?paypal\\.me/", RegexOption.IGNORE_CASE)
+
+    /** A URL that is a payment handle (a PayPal or Lightning label, a paypal.me or lightning: link), or null. */
+    private fun paymentOf(url: String, label: String?): JSONObject? {
+        val lower = (label ?: "").lowercase()
+        if (startsWithAscii(url, "lightning:") || lower == "lightning") {
+            return type("Lightning").put("v", cut(if (startsWithAscii(url, "lightning:")) url.substring(10) else url, 200).lowercase())
+        }
+        if (PAYPAL_URL.containsMatchIn(url) || lower == "paypal") {
+            val name = Contact.paypalName(if (startsWithAscii(url, "http:")) "https:" + url.substring(5) else url)
+            return type("PayPal").put("v", name ?: cut(url, 200))
+        }
+        return null
+    }
+
+    /** A bank account's or a date's type from its label (one of [known], else Custom); null without a label. */
+    private fun labelType(label: String, known: List<String>): JSONObject? {
+        val v = cut(label, MAX_LABEL)
+        known.firstOrNull { it.lowercase() == v.lowercase() }?.let { return type(it) }
+        return if (v.isNotEmpty()) type("Custom", v) else null
+    }
+
     private val APPLE_LABEL = Regex("_\\\$!<($JS_DOT*)>!\\\$_")
 
     /** One vCard (its unfolded lines) as a contact; null if it has nothing to show it by. */
@@ -433,6 +552,14 @@ object Vcard {
         val w = ArrayList<JSONObject>()
         val o = ArrayList<JSONObject>()
         val e = ArrayList<JSONObject>()
+        val sm = ArrayList<JSONObject>()
+        val im = ArrayList<JSONObject>()
+        val pa = ArrayList<JSONObject>()
+        val banks = LinkedHashMap<String, Pair<String, JSONObject>>() // item group → (group, bank account)
+        fun bank(group: String): JSONObject {
+            val key = group.ifEmpty { "#" + banks.size } // without a group, each line is its own account
+            return banks.getOrPut(key) { group to JSONObject() }.second
+        }
         val raw = ArrayList<String>()
         var nk: String? = null
         var nt: String? = null
@@ -455,6 +582,27 @@ object Vcard {
                 }
                 "FN" -> fn = cut(unescape(l.value), MAX_NAME)
                 "NICKNAME" -> nk = cut(split(l.value, ',')[0], MAX_NAME)
+                "X-PHONETIC-FIRST-NAME" -> n.put("pg", cut(unescape(l.value), MAX_NAME))
+                "X-PHONETIC-LAST-NAME" -> n.put("pf", cut(unescape(l.value), MAX_NAME))
+                "X-SOCIALPROFILE" -> {
+                    val u = cut(unescape(l.value), 200)
+                    if (u.isNotEmpty()) sm.add(namedType(SOCIAL_NAMES, l.params["TYPE"]?.firstOrNull() ?: "").put("u", u))
+                }
+                "IMPP" -> messengerOf(l)?.let { im.add(it) }
+                "X-IBAN" -> bank(l.group).put("ib", cut(Contact.normalizeIban(unescape(l.value)), 34))
+                "X-BIC" -> bank(l.group).put("bi", cut(Contact.normalizeBic(unescape(l.value)), 11))
+                "X-ACCOUNT-HOLDER" -> bank(l.group).put("ho", cut(unescape(l.value), 100))
+                "X-BANK-NAME" -> bank(l.group).put("bn", cut(unescape(l.value), 100))
+                "X-PAYMENT" -> {
+                    val v = cut(unescape(l.value), 200)
+                    if (v.isNotEmpty()) pa.add((if (label != null) type("Custom", cut(label, MAX_LABEL)) else type("Custom")).put("v", v))
+                }
+                "ANNIVERSARY", "X-ANNIVERSARY", "X-ABDATE" -> {
+                    val d = birthday(l.value, l.params)
+                    val t = if (l.name == "X-ABDATE") labelType(label ?: "", listOf("Anniversary")) ?: type("Custom") else type("Anniversary")
+                    if (d != null && e.size < MAX_DATES) e.add(t.put("d", d))
+                    else if (l.line.length <= MAX_RAW_LINE && raw.size < MAX_RAW) raw.add(l.line)
+                }
                 "ORG" -> {
                     val parts = split(l.value, ';')
                     if (o.isEmpty()) o.add(JSONObject())
@@ -484,11 +632,13 @@ object Vcard {
                 }
                 "URL" -> {
                     val u = cut(unescape(l.value), MAX_URL)
-                    if (u.isNotEmpty()) w.add((if (label != null) type("Custom", cut(label, MAX_LABEL)) else type(if ("WORK" in l.types) "Work" else "Homepage")).put("u", u))
+                    val pay = if (u.isNotEmpty()) paymentOf(u, label) else null
+                    if (pay != null) pa.add(pay)
+                    else if (u.isNotEmpty()) w.add((if (label != null) type("Custom", cut(label, MAX_LABEL)) else type(if ("WORK" in l.types) "Work" else "Homepage")).put("u", u))
                 }
                 "BDAY" -> {
                     val d = birthday(l.value, l.params)
-                    if (d != null && e.isEmpty()) e.add(type("Birthday").put("d", d))
+                    if (d != null && e.none { it.optString("t") == "Birthday" } && e.size < MAX_DATES) e.add(0, type("Birthday").put("d", d))
                     else if (l.line.length <= MAX_RAW_LINE) raw.add(l.line)
                 }
                 "NOTE" -> nt = cut(unescape(l.value), MAX_NOTE)
@@ -503,6 +653,13 @@ object Vcard {
                 else -> if (l.name !in KNOWN && l.line.length <= MAX_RAW_LINE && raw.size < MAX_RAW) raw.add(l.line)
             }
         }
+        val ba = ArrayList<JSONObject>()
+        for ((group, account) in banks.values) {
+            if (listOf("ib", "bi", "ho", "bn").none { account.optString(it).isNotEmpty() }) continue
+            val t = labelType(if (group.isNotEmpty()) labels[group] ?: "" else "", listOf("Home", "Work")) ?: type("Home")
+            for (k in account.keys()) t.put(k, account.get(k))
+            ba.add(t)
+        }
         geo?.let { if (a.isNotEmpty()) a[0].put("ge", it) else raw.add("GEO:" + it.replaceFirst(",", ";")) }
         val named = n.optString("g").isNotEmpty() || n.optString("f").isNotEmpty()
         if (!named && o.isNotEmpty() && o[0].optString("c").isNotEmpty()) {
@@ -511,7 +668,7 @@ object Vcard {
         } else if (!named && fn.isNotEmpty()) n.put("g", fn)
         for (key in n.keys().asSequence().toList()) if (n.getString(key).isEmpty()) n.remove(key)
         val c = JSONObject().put("n", n)
-        for ((key, list) in listOf("p" to p, "m" to m, "a" to a, "w" to w, "o" to o)) if (list.isNotEmpty()) c.put(key, JSONArray(list.take(MAX_ENTRIES)))
+        for ((key, list) in listOf("p" to p, "m" to m, "a" to a, "w" to w, "o" to o, "sm" to sm, "im" to im, "ba" to ba, "pa" to pa)) if (list.isNotEmpty()) c.put(key, JSONArray(list.take(MAX_ENTRIES)))
         if (e.isNotEmpty()) c.put("e", JSONArray(e))
         if (raw.isNotEmpty()) c.put("raw", JSONArray(raw))
         nk?.let { c.put("nk", it) }

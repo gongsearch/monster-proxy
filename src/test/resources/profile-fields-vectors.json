@@ -1,0 +1,1670 @@
+{
+ "_": "More profile fields (docs/profile-fields-draft.md). clean: cleanProfile, validate, normalize applied to 'in' (no new ids); 'out' is the result with empty values (empty lists, empty name object fields) left out, the name object always present; 'refused': validate refuses the profile. view: renderView(profile, group) as canonical JSON (no photo). links: the recipient link of §2 for list k, type t, value v (null: no link). vcard: each line (unfolded, without CRLF) appears in the vCard 3.0 written for the profile; dates are written as BDAY is (VALUE=date, or X-APPLE-OMIT-YEAR=1604:1604-MM-DD without a year); a TYPE parameter value containing ; : or , is put in double quotes (double quotes removed). iban: normalised (upper case, spaces and hyphens out) and checked (§1).",
+ "clean": [
+  {
+   "name": "private profile with every new field",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": " Annie ",
+     "pg": "アンナ",
+     "pf": "ムスター"
+    },
+    "sm": [
+     {
+      "id": "s1",
+      "t": "Mastodon",
+      "u": "@anna@social.example",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "s2",
+      "t": "Custom",
+      "l": "Blog",
+      "u": "https://anna.example/blog"
+     },
+     {
+      "id": "s3",
+      "t": "GitHub",
+      "u": "  "
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "Signal",
+      "h": "+49 171 9999999",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "i2",
+      "t": "Matrix",
+      "h": "@anna:matrix.org"
+     },
+     {
+      "id": "i3",
+      "t": "Telegram",
+      "h": ""
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "de89 3704-0044 0532 0130 00",
+      "bi": "cobadeff xxx",
+      "ho": "Anna Muster",
+      "bn": "Commerzbank",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "b2",
+      "t": "Work",
+      "ib": " ",
+      "bi": "",
+      "ho": "",
+      "bn": ""
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "https://www.paypal.me/AnnaMuster"
+     },
+     {
+      "id": "p2",
+      "t": "Lightning",
+      "v": "Anna@Wallet.Example.org"
+     },
+     {
+      "id": "p3",
+      "t": "Custom",
+      "l": "Ko-fi",
+      "v": "ko-fi.com/anna"
+     }
+    ],
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-02-29",
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     },
+     {
+      "id": "e2",
+      "t": "Anniversary",
+      "d": "2010-06-12",
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26"
+     }
+    ]
+   },
+   "out": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": "Annie",
+     "pg": "アンナ",
+     "pf": "ムスター"
+    },
+    "sm": [
+     {
+      "id": "s1",
+      "t": "Mastodon",
+      "u": "@anna@social.example",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "s2",
+      "t": "Custom",
+      "l": "Blog",
+      "u": "https://anna.example/blog"
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "Signal",
+      "h": "+49 171 9999999",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "i2",
+      "t": "Matrix",
+      "h": "@anna:matrix.org"
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBADEFFXXX",
+      "ho": "Anna Muster",
+      "bn": "Commerzbank",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "AnnaMuster"
+     },
+     {
+      "id": "p2",
+      "t": "Lightning",
+      "v": "anna@wallet.example.org"
+     },
+     {
+      "id": "p3",
+      "t": "Custom",
+      "l": "Ko-fi",
+      "v": "ko-fi.com/anna"
+     }
+    ],
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-02-29",
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     },
+     {
+      "id": "e2",
+      "t": "Anniversary",
+      "d": "2010-06-12"
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26"
+     }
+    ]
+   }
+  },
+  {
+   "name": "business drops nickname, phonetic name and dates, keeps the new lists",
+   "in": {
+    "k": "business",
+    "n": {
+     "c": "ACME",
+     "g": "Jane",
+     "nn": "Jay",
+     "pg": "jein",
+     "pf": "dou"
+    },
+    "e": [
+     {
+      "id": "e1",
+      "t": "Anniversary",
+      "d": "2010-06-12"
+     }
+    ],
+    "sm": [
+     {
+      "id": "s1",
+      "t": "LinkedIn",
+      "u": "acme"
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "WhatsApp",
+      "h": "+49 40 1234567"
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Work",
+      "ib": "GB82 WEST 1234 5698 7654 32",
+      "ho": "ACME Ltd"
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "paypal.me/acme"
+     }
+    ]
+   },
+   "out": {
+    "k": "business",
+    "n": {
+     "c": "ACME"
+    },
+    "sm": [
+     {
+      "id": "s1",
+      "t": "LinkedIn",
+      "u": "acme"
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "WhatsApp",
+      "h": "+49 40 1234567"
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Work",
+      "ib": "GB82WEST12345698765432",
+      "ho": "ACME Ltd"
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "acme"
+     }
+    ]
+   }
+  },
+  {
+   "name": "BIC with 8 characters",
+   "in": {
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "NL91ABNA0417164300",
+      "bi": "abnanl2a"
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "NL91ABNA0417164300",
+      "bi": "ABNANL2A"
+     }
+    ]
+   }
+  },
+  {
+   "name": "IBAN with letters in the account part",
+   "in": {
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Custom",
+      "l": "Savings",
+      "ib": "FR14 2004 1010 0505 0001 3M02 606"
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Custom",
+      "l": "Savings",
+      "ib": "FR1420041010050500013M02606"
+     }
+    ]
+   }
+  },
+  {
+   "name": "PayPal link with http and mixed case host",
+   "in": {
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "PayPal.Me/Anna.M-1"
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "Anna.M-1"
+     }
+    ]
+   }
+  },
+  {
+   "name": "Lightning address upper case to lower case",
+   "in": {
+    "pa": [
+     {
+      "id": "p1",
+      "t": "Lightning",
+      "v": "SATS@GETALBY.COM"
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "pa": [
+     {
+      "id": "p1",
+      "t": "Lightning",
+      "v": "sats@getalby.com"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ten dates are fine",
+   "in": {
+    "e": [
+     {
+      "id": "e0",
+      "t": "Custom",
+      "l": "D0",
+      "d": "2010-06-01"
+     },
+     {
+      "id": "e1",
+      "t": "Custom",
+      "l": "D1",
+      "d": "2010-06-02"
+     },
+     {
+      "id": "e2",
+      "t": "Custom",
+      "l": "D2",
+      "d": "2010-06-03"
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "D3",
+      "d": "2010-06-04"
+     },
+     {
+      "id": "e4",
+      "t": "Custom",
+      "l": "D4",
+      "d": "2010-06-05"
+     },
+     {
+      "id": "e5",
+      "t": "Custom",
+      "l": "D5",
+      "d": "2010-06-06"
+     },
+     {
+      "id": "e6",
+      "t": "Custom",
+      "l": "D6",
+      "d": "2010-06-07"
+     },
+     {
+      "id": "e7",
+      "t": "Custom",
+      "l": "D7",
+      "d": "2010-06-08"
+     },
+     {
+      "id": "e8",
+      "t": "Custom",
+      "l": "D8",
+      "d": "2010-06-09"
+     },
+     {
+      "id": "e9",
+      "t": "Custom",
+      "l": "D9",
+      "d": "2010-06-10"
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "e": [
+     {
+      "id": "e0",
+      "t": "Custom",
+      "l": "D0",
+      "d": "2010-06-01"
+     },
+     {
+      "id": "e1",
+      "t": "Custom",
+      "l": "D1",
+      "d": "2010-06-02"
+     },
+     {
+      "id": "e2",
+      "t": "Custom",
+      "l": "D2",
+      "d": "2010-06-03"
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "D3",
+      "d": "2010-06-04"
+     },
+     {
+      "id": "e4",
+      "t": "Custom",
+      "l": "D4",
+      "d": "2010-06-05"
+     },
+     {
+      "id": "e5",
+      "t": "Custom",
+      "l": "D5",
+      "d": "2010-06-06"
+     },
+     {
+      "id": "e6",
+      "t": "Custom",
+      "l": "D6",
+      "d": "2010-06-07"
+     },
+     {
+      "id": "e7",
+      "t": "Custom",
+      "l": "D7",
+      "d": "2010-06-08"
+     },
+     {
+      "id": "e8",
+      "t": "Custom",
+      "l": "D8",
+      "d": "2010-06-09"
+     },
+     {
+      "id": "e9",
+      "t": "Custom",
+      "l": "D9",
+      "d": "2010-06-10"
+     }
+    ]
+   }
+  },
+  {
+   "name": "blank dates are dropped before counting",
+   "in": {
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-01-01"
+     },
+     {
+      "id": "e2",
+      "t": "Birthday",
+      "d": " "
+     }
+    ]
+   },
+   "out": {
+    "n": {},
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-01-01"
+     }
+    ]
+   }
+  },
+  {
+   "name": "bank entry with only a blank IBAN is dropped",
+   "in": {
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "  "
+     }
+    ]
+   },
+   "out": {
+    "n": {}
+   }
+  },
+  {
+   "name": "markup is stripped from the new fields",
+   "in": {
+    "n": {
+     "nn": "<b>Annie</b>"
+    },
+    "im": [
+     {
+      "id": "i1",
+      "t": "Custom",
+      "l": "<i>Session</i>",
+      "h": "05ab<br>cd"
+     }
+    ]
+   },
+   "out": {
+    "n": {
+     "nn": "Annie"
+    },
+    "im": [
+     {
+      "id": "i1",
+      "t": "Custom",
+      "l": "Session",
+      "h": "05ab cd"
+     }
+    ]
+   }
+  },
+  {
+   "name": "IBAN with one digit changed",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89 3704 0044 0532 0130 01"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "IBAN too short",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89 3704 0044"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "IBAN not starting with country and digits",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "D189370400440532013000"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "bank account without IBAN",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ho": "Anna Muster",
+      "bi": "COBADEFF"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "BIC with 7 characters",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBADEF"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "BIC with a digit in the country",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBAD1FF"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "account holder over 100 characters",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "ho": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "bank name over 100 characters",
+   "in": {
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bn": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "bank account of an unknown type",
+   "in": {
+    "ba": [
+     {
+      "t": "Savings",
+      "ib": "DE89370400440532013000"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "PayPal name with a space",
+   "in": {
+    "pa": [
+     {
+      "t": "PayPal",
+      "v": "anna muster"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "PayPal link to another site",
+   "in": {
+    "pa": [
+     {
+      "t": "PayPal",
+      "v": "https://paypal.com/anna"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "PayPal link without a name",
+   "in": {
+    "pa": [
+     {
+      "t": "PayPal",
+      "v": "paypal.me/"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "PayPal name over 64 characters",
+   "in": {
+    "pa": [
+     {
+      "t": "PayPal",
+      "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Lightning that is no address",
+   "in": {
+    "pa": [
+     {
+      "t": "Lightning",
+      "v": "lnbc1qwerty"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Custom payment without label",
+   "in": {
+    "pa": [
+     {
+      "t": "Custom",
+      "v": "ko-fi.com/anna"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Custom payment over 200 characters",
+   "in": {
+    "pa": [
+     {
+      "t": "Custom",
+      "l": "X",
+      "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "social profile with whitespace",
+   "in": {
+    "sm": [
+     {
+      "t": "GitHub",
+      "u": "anna muster"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "social profile over 200 characters",
+   "in": {
+    "sm": [
+     {
+      "t": "Custom",
+      "l": "X",
+      "u": "https://example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Custom social profile without label",
+   "in": {
+    "sm": [
+     {
+      "t": "Custom",
+      "u": "https://anna.example"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "social profile of an unknown type",
+   "in": {
+    "sm": [
+     {
+      "t": "Myspace",
+      "u": "anna"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "label over 64 characters",
+   "in": {
+    "sm": [
+     {
+      "t": "Custom",
+      "l": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "u": "anna"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "messenger handle over 100 characters",
+   "in": {
+    "im": [
+     {
+      "t": "Signal",
+      "h": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Custom messenger without label",
+   "in": {
+    "im": [
+     {
+      "t": "Custom",
+      "h": "05abcd"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "messenger of an unknown type",
+   "in": {
+    "im": [
+     {
+      "t": "ICQ",
+      "h": "123456"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "Custom date without label",
+   "in": {
+    "e": [
+     {
+      "t": "Custom",
+      "d": "2010-06-12"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "two birthdays",
+   "in": {
+    "e": [
+     {
+      "t": "Birthday",
+      "d": "1980-01-01"
+     },
+     {
+      "t": "Birthday",
+      "d": "1981-01-01"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "eleven dates",
+   "in": {
+    "e": [
+     {
+      "t": "Custom",
+      "l": "D0",
+      "d": "2010-06-01"
+     },
+     {
+      "t": "Custom",
+      "l": "D1",
+      "d": "2010-06-02"
+     },
+     {
+      "t": "Custom",
+      "l": "D2",
+      "d": "2010-06-03"
+     },
+     {
+      "t": "Custom",
+      "l": "D3",
+      "d": "2010-06-04"
+     },
+     {
+      "t": "Custom",
+      "l": "D4",
+      "d": "2010-06-05"
+     },
+     {
+      "t": "Custom",
+      "l": "D5",
+      "d": "2010-06-06"
+     },
+     {
+      "t": "Custom",
+      "l": "D6",
+      "d": "2010-06-07"
+     },
+     {
+      "t": "Custom",
+      "l": "D7",
+      "d": "2010-06-08"
+     },
+     {
+      "t": "Custom",
+      "l": "D8",
+      "d": "2010-06-09"
+     },
+     {
+      "t": "Custom",
+      "l": "D9",
+      "d": "2010-06-10"
+     },
+     {
+      "t": "Custom",
+      "l": "D10",
+      "d": "2010-06-11"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "date of an unknown type",
+   "in": {
+    "e": [
+     {
+      "t": "Wedding",
+      "d": "2010-06-12"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "anniversary on a day that does not exist",
+   "in": {
+    "e": [
+     {
+      "t": "Anniversary",
+      "d": "2010-02-29"
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "nickname over 64 characters",
+   "in": {
+    "n": {
+     "nn": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "refused": true
+  },
+  {
+   "name": "phonetic given name over 64 characters",
+   "in": {
+    "n": {
+     "pg": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "refused": true
+  },
+  {
+   "name": "phonetic family name over 64 characters",
+   "in": {
+    "n": {
+     "pf": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   },
+   "refused": true
+  }
+ ],
+ "view": [
+  {
+   "profile": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": "Annie",
+     "pg": "アンナ",
+     "pf": "ムスター"
+    },
+    "sm": [
+     {
+      "id": "s1",
+      "t": "Mastodon",
+      "u": "@anna@social.example",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "s2",
+      "t": "Custom",
+      "l": "Blog",
+      "u": "https://anna.example/blog",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "Signal",
+      "h": "+49 171 9999999",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "i2",
+      "t": "Matrix",
+      "h": "@anna:matrix.org",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBADEFFXXX",
+      "ho": "Anna Muster",
+      "bn": "Commerzbank",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "AnnaMuster",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "p2",
+      "t": "Lightning",
+      "v": "anna@wallet.example.org"
+     }
+    ],
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-02-29",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "e2",
+      "t": "Anniversary",
+      "d": "2010-06-12",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "group": "11111111-1111-4111-8111-111111111111",
+   "out": "{\"c\":{\"ba\":[{\"bi\":\"COBADEFFXXX\",\"bn\":\"Commerzbank\",\"ho\":\"Anna Muster\",\"ib\":\"DE89370400440532013000\",\"id\":\"b1\",\"t\":\"Home\"}],\"e\":[{\"d\":\"2010-06-12\",\"id\":\"e2\",\"t\":\"Anniversary\"},{\"d\":\"--07-26\",\"id\":\"e3\",\"l\":\"Name day\",\"t\":\"Custom\"}],\"im\":[{\"h\":\"+49 171 9999999\",\"id\":\"i1\",\"t\":\"Signal\"}],\"n\":{\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Annie\",\"pf\":\"ムスター\",\"pg\":\"アンナ\"},\"pa\":[{\"id\":\"p1\",\"t\":\"PayPal\",\"v\":\"AnnaMuster\"}],\"sm\":[{\"id\":\"s1\",\"t\":\"Mastodon\",\"u\":\"@anna@social.example\"}]},\"v\":1}"
+  },
+  {
+   "profile": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": "Annie",
+     "pg": "アンナ",
+     "pf": "ムスター"
+    },
+    "sm": [
+     {
+      "id": "s1",
+      "t": "Mastodon",
+      "u": "@anna@social.example",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "s2",
+      "t": "Custom",
+      "l": "Blog",
+      "u": "https://anna.example/blog",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "Signal",
+      "h": "+49 171 9999999",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "i2",
+      "t": "Matrix",
+      "h": "@anna:matrix.org",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ba": [
+     {
+      "id": "b1",
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBADEFFXXX",
+      "ho": "Anna Muster",
+      "bn": "Commerzbank",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "pa": [
+     {
+      "id": "p1",
+      "t": "PayPal",
+      "v": "AnnaMuster",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "p2",
+      "t": "Lightning",
+      "v": "anna@wallet.example.org"
+     }
+    ],
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-02-29",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "e2",
+      "t": "Anniversary",
+      "d": "2010-06-12",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "group": "22222222-2222-4222-8222-222222222222",
+   "out": "{\"c\":{\"ba\":[{\"bi\":\"COBADEFFXXX\",\"bn\":\"Commerzbank\",\"ho\":\"Anna Muster\",\"ib\":\"DE89370400440532013000\",\"id\":\"b1\",\"t\":\"Home\"}],\"e\":[{\"d\":\"1980-02-29\",\"id\":\"e1\",\"t\":\"Birthday\"}],\"im\":[{\"h\":\"@anna:matrix.org\",\"id\":\"i2\",\"t\":\"Matrix\"}],\"n\":{\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Annie\",\"pf\":\"ムスター\",\"pg\":\"アンナ\"},\"sm\":[{\"id\":\"s2\",\"l\":\"Blog\",\"t\":\"Custom\",\"u\":\"https://anna.example/blog\"}]},\"v\":1}"
+  }
+ ],
+ "links": [
+  {
+   "k": "sm",
+   "t": "Mastodon",
+   "v": "@anna@social.example",
+   "url": "https://social.example/@anna"
+  },
+  {
+   "k": "sm",
+   "t": "Mastodon",
+   "v": "anna@social.example",
+   "url": "https://social.example/@anna"
+  },
+  {
+   "k": "sm",
+   "t": "Mastodon",
+   "v": "anna",
+   "url": null
+  },
+  {
+   "k": "sm",
+   "t": "Mastodon",
+   "v": "https://social.example/@anna",
+   "url": "https://social.example/@anna"
+  },
+  {
+   "k": "sm",
+   "t": "Bluesky",
+   "v": "@anna.bsky.social",
+   "url": "https://bsky.app/profile/anna.bsky.social"
+  },
+  {
+   "k": "sm",
+   "t": "Bluesky",
+   "v": "anna.bsky.social",
+   "url": "https://bsky.app/profile/anna.bsky.social"
+  },
+  {
+   "k": "sm",
+   "t": "LinkedIn",
+   "v": "anna-muster",
+   "url": "https://www.linkedin.com/in/anna-muster"
+  },
+  {
+   "k": "sm",
+   "t": "Xing",
+   "v": "Anna_Muster",
+   "url": "https://www.xing.com/profile/Anna_Muster"
+  },
+  {
+   "k": "sm",
+   "t": "Instagram",
+   "v": "@anna.m",
+   "url": "https://www.instagram.com/anna.m"
+  },
+  {
+   "k": "sm",
+   "t": "Facebook",
+   "v": "anna.muster",
+   "url": "https://www.facebook.com/anna.muster"
+  },
+  {
+   "k": "sm",
+   "t": "X",
+   "v": "@anna",
+   "url": "https://x.com/anna"
+  },
+  {
+   "k": "sm",
+   "t": "TikTok",
+   "v": "@anna",
+   "url": "https://www.tiktok.com/@anna"
+  },
+  {
+   "k": "sm",
+   "t": "TikTok",
+   "v": "anna",
+   "url": "https://www.tiktok.com/@anna"
+  },
+  {
+   "k": "sm",
+   "t": "YouTube",
+   "v": "@AnnaMuster",
+   "url": "https://www.youtube.com/@AnnaMuster"
+  },
+  {
+   "k": "sm",
+   "t": "GitHub",
+   "v": "anna",
+   "url": "https://github.com/anna"
+  },
+  {
+   "k": "sm",
+   "t": "GitHub",
+   "v": "an?na#x",
+   "url": "https://github.com/an%3Fna%23x"
+  },
+  {
+   "k": "sm",
+   "t": "Custom",
+   "v": "https://anna.example/blog",
+   "url": "https://anna.example/blog"
+  },
+  {
+   "k": "sm",
+   "t": "Custom",
+   "v": "HTTP://anna.example",
+   "url": "HTTP://anna.example"
+  },
+  {
+   "k": "sm",
+   "t": "Custom",
+   "v": "anna.example/blog",
+   "url": null
+  },
+  {
+   "k": "sm",
+   "t": "X",
+   "v": "@",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "Signal",
+   "v": "+49 (171) 999-9999",
+   "url": "https://signal.me/#p/+491719999999"
+  },
+  {
+   "k": "im",
+   "t": "Signal",
+   "v": "anna.01",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "WhatsApp",
+   "v": "+49 171 9999999",
+   "url": "https://wa.me/491719999999"
+  },
+  {
+   "k": "im",
+   "t": "WhatsApp",
+   "v": "0171 9999999",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "Telegram",
+   "v": "@anna_m",
+   "url": "https://t.me/anna_m"
+  },
+  {
+   "k": "im",
+   "t": "Telegram",
+   "v": "anna_m",
+   "url": "https://t.me/anna_m"
+  },
+  {
+   "k": "im",
+   "t": "Threema",
+   "v": "ABCD1234",
+   "url": "https://threema.id/ABCD1234"
+  },
+  {
+   "k": "im",
+   "t": "Threema",
+   "v": "abcd1234",
+   "url": "https://threema.id/ABCD1234"
+  },
+  {
+   "k": "im",
+   "t": "Threema",
+   "v": "ABCD123",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "Matrix",
+   "v": "@anna:matrix.org",
+   "url": "https://matrix.to/#/@anna:matrix.org"
+  },
+  {
+   "k": "im",
+   "t": "Matrix",
+   "v": "anna",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "XMPP",
+   "v": "anna@jabber.example",
+   "url": "xmpp:anna@jabber.example"
+  },
+  {
+   "k": "im",
+   "t": "XMPP",
+   "v": "anna",
+   "url": null
+  },
+  {
+   "k": "im",
+   "t": "Custom",
+   "v": "05abcd",
+   "url": null
+  },
+  {
+   "k": "pa",
+   "t": "PayPal",
+   "v": "AnnaMuster",
+   "url": "https://paypal.me/AnnaMuster"
+  },
+  {
+   "k": "pa",
+   "t": "Lightning",
+   "v": "anna@wallet.example.org",
+   "url": "lightning:anna@wallet.example.org"
+  },
+  {
+   "k": "pa",
+   "t": "Custom",
+   "v": "https://ko-fi.com/anna",
+   "url": null
+  }
+ ],
+ "vcard": [
+  {
+   "profile": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": "Annie",
+     "pg": "Ana",
+     "pf": "Muster;Meier"
+    },
+    "sm": [
+     {
+      "t": "Mastodon",
+      "u": "@anna@social.example"
+     },
+     {
+      "t": "Custom",
+      "l": "My Blog",
+      "u": "https://anna.example/blog"
+     },
+     {
+      "t": "Custom",
+      "l": "a;b",
+      "u": "x"
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "+49 171 9999999"
+     },
+     {
+      "t": "XMPP",
+      "h": "anna@jabber.example"
+     },
+     {
+      "t": "Matrix",
+      "h": "@anna:matrix.org"
+     },
+     {
+      "t": "Custom",
+      "l": "Session",
+      "h": "05ab,cd"
+     }
+    ],
+    "ba": [
+     {
+      "t": "Home",
+      "ib": "DE89370400440532013000",
+      "bi": "COBADEFFXXX",
+      "ho": "Anna Muster",
+      "bn": "Commerzbank"
+     },
+     {
+      "t": "Custom",
+      "l": "Savings",
+      "ib": "GB82WEST12345698765432"
+     }
+    ],
+    "pa": [
+     {
+      "t": "PayPal",
+      "v": "AnnaMuster"
+     },
+     {
+      "t": "Lightning",
+      "v": "anna@wallet.example.org"
+     },
+     {
+      "t": "Custom",
+      "l": "Ko-fi",
+      "v": "ko-fi.com/anna"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "d": "1980-02-29"
+     },
+     {
+      "t": "Anniversary",
+      "d": "2010-06-12"
+     },
+     {
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26"
+     },
+     {
+      "t": "Anniversary",
+      "d": "--03-01"
+     }
+    ]
+   },
+   "lines": [
+    "NICKNAME:Annie",
+    "X-PHONETIC-FIRST-NAME:Ana",
+    "X-PHONETIC-LAST-NAME:Muster\\;Meier",
+    "X-SOCIALPROFILE;TYPE=mastodon:@anna@social.example",
+    "X-SOCIALPROFILE;TYPE=My Blog:https://anna.example/blog",
+    "X-SOCIALPROFILE;TYPE=\"a;b\":x",
+    "IMPP;X-SERVICE-TYPE=Signal:x-apple:+49 171 9999999",
+    "IMPP;X-SERVICE-TYPE=XMPP:xmpp:anna@jabber.example",
+    "IMPP;X-SERVICE-TYPE=Matrix:matrix:@anna:matrix.org",
+    "IMPP;X-SERVICE-TYPE=Session:x-apple:05ab\\,cd",
+    "bank1.X-IBAN:DE89370400440532013000",
+    "bank1.X-BIC:COBADEFFXXX",
+    "bank1.X-ACCOUNT-HOLDER:Anna Muster",
+    "bank1.X-BANK-NAME:Commerzbank",
+    "bank1.X-ABLabel:home",
+    "bank2.X-IBAN:GB82WEST12345698765432",
+    "bank2.X-ABLabel:Savings",
+    "pay1.URL:https://paypal.me/AnnaMuster",
+    "pay1.X-ABLabel:PayPal",
+    "pay2.URL:lightning:anna@wallet.example.org",
+    "pay2.X-ABLabel:Lightning",
+    "pay3.X-PAYMENT:ko-fi.com/anna",
+    "pay3.X-ABLabel:Ko-fi",
+    "BDAY;VALUE=date:1980-02-29",
+    "X-ANNIVERSARY;VALUE=date:2010-06-12",
+    "date1.X-ABDATE;X-APPLE-OMIT-YEAR=1604:1604-07-26",
+    "date1.X-ABLabel:Name day",
+    "X-ANNIVERSARY;X-APPLE-OMIT-YEAR=1604:1604-03-01"
+   ]
+  }
+ ],
+ "iban": [
+  {
+   "in": "DE89 3704 0044 0532 0130 00",
+   "ok": true,
+   "norm": "DE89370400440532013000"
+  },
+  {
+   "in": "de89-3704-0044-0532-0130-00",
+   "ok": true,
+   "norm": "DE89370400440532013000"
+  },
+  {
+   "in": "DE89 3704 0044 0532 0130 01",
+   "ok": false,
+   "norm": "DE89370400440532013001"
+  },
+  {
+   "in": "DE88 3704 0044 0532 0130 00",
+   "ok": false,
+   "norm": "DE88370400440532013000"
+  },
+  {
+   "in": "GB82 WEST 1234 5698 7654 32",
+   "ok": true,
+   "norm": "GB82WEST12345698765432"
+  },
+  {
+   "in": "NL91ABNA0417164300",
+   "ok": true,
+   "norm": "NL91ABNA0417164300"
+  },
+  {
+   "in": "CH93 0076 2011 6238 5295 7",
+   "ok": true,
+   "norm": "CH9300762011623852957"
+  },
+  {
+   "in": "FR14 2004 1010 0505 0001 3M02 606",
+   "ok": true,
+   "norm": "FR1420041010050500013M02606"
+  },
+  {
+   "in": "DE89 3704 0044 05",
+   "ok": false,
+   "norm": "DE893704004405"
+  },
+  {
+   "in": "DE8937040044053201300000000000000000",
+   "ok": false,
+   "norm": "DE8937040044053201300000000000000000"
+  },
+  {
+   "in": "D189370400440532013000",
+   "ok": false,
+   "norm": "D189370400440532013000"
+  },
+  {
+   "in": "DE89 3704 0044 0532 0130 0!",
+   "ok": false,
+   "norm": "DE8937040044053201300!"
+  }
+ ]
+}
