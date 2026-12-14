@@ -1,0 +1,27 @@
+# systemd user unit for monster-proxy (Linux). Install:
+#   mkdir -p ~/.config/systemd/user && cp monster-proxy.service ~/.config/systemd/user/
+#   (adjust ExecStart to where the jar or the installed program is)
+#   systemctl --user daemon-reload && systemctl --user enable --now monster-proxy
+#   loginctl enable-linger "$USER"     # optional: run also while you are not logged in
+# The state folder is ~/.local/state/monster-proxy (0700); the status page is http://127.0.0.1:8380/.
+[Unit]
+Description=monster-proxy: mycontact.monster contacts over CardDAV and LDAP on this computer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# the .deb installs /opt/monster-proxy/bin/monster-proxy; with the jar:
+#   ExecStart=/usr/bin/java -jar %h/.local/lib/monster-proxy/monster-proxy.jar serve
+ExecStart=/opt/monster-proxy/bin/monster-proxy serve
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/state/monster-proxy
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=default.target

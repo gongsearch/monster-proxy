@@ -1,0 +1,63 @@
+// monster-proxy, standalone (the public repository): your mycontact.monster contacts over CardDAV and LDAP from your
+// own machine. Plain JVM, Java 17+. Built on the company library monster-business (Maven Central), which carries the
+// app's shared e2e code; the app's own-contact files are part of this repository (src/main/kotlin/monster/mycontact/android).
+//
+//   ./gradlew build          tests and build/libs/monster-proxy-<v>-all.jar
+//   sh docker/build.sh       the Docker image, locally
+//   sh packaging/deb.sh      the Linux package (jpackage)
+plugins {
+    id 'java'
+    id 'org.jetbrains.kotlin.jvm' version '2.5.0'
+}
+
+group = 'monster.mycontact'
+version = '0.2.0'
+
+repositories { mavenCentral() }
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+kotlin {
+    jvmToolchain(21)
+    compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
+}
+
+dependencies {
+    // the version export.sh found in the app repository (the shared code this export was built against)
+    implementation 'monster.mycontact:monster-business:1.3.1'
+    implementation 'org.json:json:20260814'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'com.unboundid:unboundid-ldapsdk:7.0.7'
+    // LAN mode: certificates from Let's Encrypt (ACME), PEM files, DNS-01 by RFC 2136 dynamic update
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
+    implementation 'org.shredzone.acme4j:acme4j-client:5.1.0'
+    implementation 'dnsjava:dnsjava:3.7.1'
+    runtimeOnly 'org.slf4j:slf4j-nop:2.0.17'
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.5.0"))
+    testImplementation 'junit:junit:4.13.2'
+}
+
+jar {
+    manifest { attributes 'Main-Class': 'monster.mycontact.proxy.Main', 'Implementation-Version': project.version }
+    from('LICENSE') { into 'META-INF'; rename { 'LICENSE-monster-proxy' } }
+}
+
+tasks.register('fatJar', Jar) {
+    archiveClassifier = 'all'
+    dependsOn configurations.runtimeClasspath
+    manifest { attributes 'Main-Class': 'monster.mycontact.proxy.Main', 'Implementation-Version': project.version }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from sourceSets.main.output
+    from('LICENSE') { into 'META-INF'; rename { 'LICENSE-monster-proxy' } }
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'META-INF/*.EC', 'META-INF/versions/*/module-info.class', 'module-info.class'
+    // dnsjava would replace the JVM's name resolver (its class is in META-INF/versions/18, which a fat jar does not load)
+    exclude 'META-INF/services/java.net.spi.InetAddressResolverProvider'
+}
+assemble.dependsOn fatJar
+
+tasks.withType(Test).configureEach {
+    environment "MONSTER_STATE_DIR", layout.buildDirectory.dir("test-state").get().asFile.path
+}

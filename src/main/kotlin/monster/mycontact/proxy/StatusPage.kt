@@ -1,0 +1,139 @@
+package monster.mycontact.proxy
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * The status page (http://127.0.0.1:<port>/): set the proxy key, choose the address books, the CardDAV and LDAP
+ * addresses with the local password for the programs, the last sync and errors. Plain HTML, no scripts.
+ */
+class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, private val net: Network? = null) {
+    private val lan = net?.let { LanPage(it) }
+
+    @Volatile var httpPort: Int = 0
+
+    private fun h(s: String?) = CardDav.x(s ?: "")
+
+    private fun time(ms: Long): String = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+
+    fun render(csrf: String, message: String?, shown: String? = null): CardDav.Response {
+        val st = proxy.status()
+        val v = proxy.view()
+        val all = v.snapshot?.collections ?: emptyList()
+        val chosen = v.chosen
+        val base = "http://127.0.0.1:$httpPort"
+        val out = StringBuilder()
+        fun form(action: String, inner: String, button: String, cls: String = "") =
+            "<form method=\"post\" action=\"$action\" class=\"$cls\"><input type=\"hidden\" name=\"csrf\" value=\"${h(csrf)}\">$inner<button>${h(button)}</button></form>"
+        out.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">")
+        out.append("<title>monster-proxy</title><style>")
+        out.append("body{font:15px/1.45 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#222}h1{font-size:1.4rem}")
+        out.append("h2{font-size:1.1rem;margin-top:2rem}code,.mono{font-family:ui-monospace,monospace;background:#f3f3f3;padding:.1rem .3rem;border-radius:3px}")
+        out.append(".err{background:#fde8e8;border-left:4px solid #c62828;padding:.5rem .8rem}.ok{background:#e8f5e9;border-left:4px solid #2e7d32;padding:.5rem .8rem}")
+        out.append("table{border-collapse:collapse}td{padding:.2rem .8rem .2rem 0;vertical-align:top}form{margin:.6rem 0}button{margin-top:.4rem}")
+        out.append("input[type=password],input[type=text]{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace}.inline{display:inline-block;margin-right:.6rem}")
+        out.append("</style></head><body><h1>monster-proxy ${h(Main.VERSION)}</h1>")
+        out.append("<p>Your contacts of mycontact.monster, opened on this computer and served to your programs over CardDAV and LDAP. ")
+        out.append("Read-only: change contacts in the app or on the web.</p>")
+        if (message != null) out.append("<p class=\"ok\">${h(message)}</p>")
+        if (st.error != null) out.append("<p class=\"err\">${h(st.error)}</p>")
+
+        // company mode (CompanyPage) shows its own state and key in place of the private mode's
+        val company = proxy.company
+        val privateStart = out.length
+        out.append("<h2>State</h2><table>")
+        out.append("<tr><td>Server</td><td><code>${h(proxy.serverUrl)}</code></td></tr>")
+        out.append("<tr><td>Proxy key</td><td>${if (st.keyId != null) "<code>mcp_${h(st.keyId)}…</code>" else "none yet"}</td></tr>")
+        out.append("<tr><td>Contacts</td><td>${if (st.at != null) "as of ${h(time(st.at))}, ${v.snapshot!!.cards.size} cards" else "not synced yet"}" +
+            "${if (st.syncing) " (syncing now)" else ""}</td></tr>")
+        out.append("<tr><td>Live updates</td><td>${if (st.live) "connected" else "not connected (syncs every 5 minutes)"}</td></tr>")
+        v.snapshot?.problems?.takeIf { it.isNotEmpty() }?.let { p -> out.append("<tr><td>Not readable now</td><td>${p.joinToString("<br>") { h(it) }}</td></tr>") }
+        out.append("</table>")
+        if (st.keyId != null) out.append(form("/sync", "", "Sync now", "inline"))
+
+        out.append("<h2>${if (st.keyId == null) "Set up: paste your proxy key" else "Replace the proxy key"}</h2>")
+        out.append("<p>Make one in the app or on the web: Settings → Local proxies → New proxy key. It can read, never change, share or delete. ")
+        out.append("It is kept in the state folder, readable by your user only.</p>")
+        out.append(form("/key", "<input type=\"password\" name=\"key\" placeholder=\"mcp_…\" autocomplete=\"off\" required>", "Use this key"))
+        if (st.keyId == null) out.append("<p>A company: paste a company API key (<code>mcm_…</code>, company portal → API keys) for company mode.</p>")
+        if (company != null) {
+            out.setLength(privateStart)
+            out.append(CompanyPage.section(company, csrf))
+        }
+
+        if (all.isNotEmpty()) {
+            out.append("<h2>Address books</h2><p>Each address book is its own CardDAV collection and LDAP subtree.</p>")
+            val boxes = StringBuilder()
+            for (b in all) {
+                val on = chosen == null || b.id in chosen
+                boxes.append("<label><input type=\"checkbox\" name=\"b\" value=\"${h(b.id)}\"${if (on) " checked" else ""}> ${h(b.name)}")
+                boxes.append(if (b.kind == "phonebook") " <small>(shared phonebook)</small>" else "").append("</label><br>")
+            }
+            boxes.append("<label><input type=\"checkbox\" name=\"all\" value=\"1\"${if (chosen == null) " checked" else ""}> all, also those added later</label><br>")
+            out.append(form("/books", boxes.toString(), "Save"))
+        }
+
+        out.append("<h2>For your programs</h2><table>")
+        out.append("<tr><td>User</td><td><code>${State.USER}</code></td></tr>")
+        out.append("<tr><td>Password</td><td><code>${h(proxy.state.localPassword())}</code></td></tr>")
+        out.append("<tr><td>CardDAV</td><td><code>$base/dav/</code> (or <code>$base/</code>, found through /.well-known/carddav)</td></tr>")
+        for (b in v.books) out.append("<tr><td></td><td>${h(b.name)}: <code>${h("$base${CardDav.HOME}${b.id}/")}</code></td></tr>")
+        val lp = ldapPort()
+        if (lp != null) {
+            out.append("<tr><td>LDAP</td><td><code>ldap://127.0.0.1:$lp</code>, base <code>${Ldap.CONTACTS}</code>, bind DN anything (e.g. <code>cn=${State.USER}</code>)</td></tr>")
+            for (b in v.books) out.append("<tr><td></td><td>${h(b.name)}: <code>${h(Ldap.bookDn(b))}</code></td></tr>")
+        } else out.append("<tr><td>LDAP</td><td>off</td></tr>")
+        out.append("<tr><td>Desk phones</td><td>${Phones.KINDS.joinToString(", ") { "<code>$base${Phones.PREFIX}$it.xml</code>" }}</td></tr>")
+        lan?.let { out.append(it.programs()) }
+        out.append("</table>")
+        out.append(form("/password", "", "Make a new local password", "inline"))
+
+        lan?.let { out.append(it.render(csrf, shown)) }
+
+        if (st.keyId != null) {
+            out.append("<h2>Remove</h2><p>Forgets the proxy key and deletes the local copy of your contacts from this computer.</p>")
+            out.append(form("/forget", "", "Forget the key and the copy"))
+        }
+        out.append("<p><small>State folder: <code>${h(proxy.state.dir.absolutePath)}</code></small></p></body></html>")
+        return CardDav.Response(200, out.toString(), "text/html; charset=utf-8")
+    }
+
+    /** A form's action; returns the message to show. */
+    fun act(path: String, form: Map<String, List<String>>): String = when (path) {
+        "/key" -> try {
+            proxy.setKey(form["key"]?.firstOrNull().orEmpty())
+            "The key works. Syncing now."
+        } catch (e: Exception) {
+            "Not taken: ${e.message}"
+        }
+        "/books" -> {
+            if (form["all"]?.contains("1") == true) proxy.state.chooseBooks(null)
+            else proxy.state.chooseBooks(form["b"].orEmpty().filter { AddressBook.ID.matches(it) }.toSet())
+            "Saved."
+        }
+        "/sync" -> {
+            proxy.syncSoon(0)
+            "Syncing now."
+        }
+        "/password" -> {
+            proxy.state.newLocalPassword()
+            "A new local password; give it to your programs."
+        }
+        "/forget" -> {
+            proxy.forget()
+            "The key and the local copy are gone."
+        }
+        in LanPage.ACTIONS -> lan?.act(path, form) ?: "LAN mode is not available here"
+        in CompanyPage.ACTIONS -> proxy.company?.let { CompanyPage.act(it, form) } ?: "Not in company mode"
+        else -> "?"
+    }
+
+    /** "Add a device": the query that shows its password once. */
+    fun addDevice(form: Map<String, List<String>>): String = lan?.addDevice(form) ?: "m=LAN+mode+is+not+available+here"
+
+    companion object {
+        const val ADD_DEVICE = "/device"
+        val ACTIONS = setOf("/key", "/books", "/sync", "/password", "/forget", ADD_DEVICE) + LanPage.ACTIONS + CompanyPage.ACTIONS
+    }
+}
