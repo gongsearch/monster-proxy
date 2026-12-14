@@ -10,7 +10,7 @@ import kotlin.system.exitProcess
  * java -jar monster-proxy-<v>-all.jar [serve] [--state DIR] [--port 8380] [--ldap-port 3890] [--server URL]
  * java -jar monster-proxy-<v>-all.jar set-key [--state DIR]        reads the key from stdin: a proxy key (mcp_…), or a
  *                                                                   company API key (mcm_…) for company mode (CompanyMode)
- * java -jar monster-proxy-<v>-all.jar password [--state DIR]       prints the local password for the programs (read-only)
+ * java -jar monster-proxy-<v>-all.jar password [--state DIR]       prints the local password for the programs
  * java -jar monster-proxy-<v>-all.jar page [--state DIR]           prints the status page's address, user and admin password
  * java -jar monster-proxy-<v>-all.jar sync [--state DIR]           syncs once and prints what it has
  * java -jar monster-proxy-<v>-all.jar version
@@ -28,7 +28,7 @@ import kotlin.system.exitProcess
  * MONSTER_PROXY_LISTEN must agree when both are given.
  */
 object Main {
-    const val VERSION = "0.3.0"
+    const val VERSION = "0.4.0"
     const val HTTP_PORT = 8380
     const val LDAP_PORT = 3890
 
@@ -168,7 +168,7 @@ object Main {
             println("  bridge       ${c.bridge ?: c.bridgeError ?: "off"}  (Authorization: Bearer <token from the status page or MONSTER_BRIDGE_TOKEN>)")
         }
         println("  status page  user ${State.ADMIN_USER}, password: java -jar monster-proxy.jar page  (or the file ${File(state.dir, State.ADMIN_PASSWORD)})")
-        println("  programs     user ${State.USER}, password: java -jar monster-proxy.jar password  (or the file ${File(state.dir, State.PASSWORD)}); read-only")
+        println("  programs     user ${State.USER}, password: java -jar monster-proxy.jar password  (or the file ${File(state.dir, State.PASSWORD)}); reads, writes own contacts only if switched on")
         if (gateways.isNotEmpty()) println("  container    trusting the gateway ${gateways.joinToString(", ") { it.hostAddress }} as this computer (MONSTER_PROXY_CONTAINER=1)")
         if (!proxy.hasKey()) println("  no proxy key yet: paste it on the status page")
         state.localPassword()

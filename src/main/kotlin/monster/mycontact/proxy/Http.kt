@@ -26,7 +26,7 @@ import javax.net.ssl.SSLContext
  *
  * Who gets in ([Access]): the status page only from this computer (a loopback address) with the admin user and
  * password; CardDAV and the phone directories with the local password from this computer or a device password from
- * anywhere it listens. Against other websites: the Host header must name this computer (in LAN mode also its LAN
+ * anywhere it listens (changing own contacts over CardDAV only with that password's write switch on, [OwnWrites]). Against other websites: the Host header must name this computer (in LAN mode also its LAN
  * names and addresses; DNS rebinding), and the status page's forms carry a token (CSRF) and are refused from another
  * origin. Failed logins are limited per client address (not from this computer).
  *
@@ -39,7 +39,7 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
     constructor(proxy: Proxy, ldapPort: () -> Int?) : this(proxy, ldapPort, null, null)
 
     val access: Access = access ?: Access(proxy.state, Devices(proxy.state.dir), { LanSettings() })
-    private val dav = CardDav { proxy.view() }
+    private val dav = CardDav(OwnWrites(proxy)) { proxy.view() }
     private val page = StatusPage(proxy, ldapPort, net)
     private var plain: HttpServer? = null
     private var tls: HttpsServer? = null
@@ -100,10 +100,14 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
             if (slot.incrementAndGet() > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
                 return send(ex, CardDav.Response(503, "Too many requests at once from this address", CardDav.TEXT, mapOf("Retry-After" to "5", "Connection" to "close")))
             }
-            val body = ex.requestBody.use { it.readNBytes(MAX_BODY + 1) }
-            if (body.size > MAX_BODY) return send(ex, 413, "Too large")
+            // a card with a photo may be larger; read only from a client that logged in (else 401 follows anyway)
+            val method = ex.requestMethod.uppercase()
+            val max = if (method == "PUT" && (ex.requestURI.rawPath ?: "").startsWith(CardDav.HOME) &&
+                login(ex.requestHeaders.getFirst("Authorization"), remote, admin = false) != null) MAX_PUT else MAX_BODY
+            val body = ex.requestBody.use { it.readNBytes(max + 1) }
+            if (body.size > max) return send(ex, 413, "Too large")
             val headers = ex.requestHeaders.entries.associate { it.key to (it.value.firstOrNull() ?: "") }
-            val r = CardDav.Request(ex.requestMethod.uppercase(), ex.requestURI.rawPath ?: "/", headers, String(body, Charsets.UTF_8))
+            val r = CardDav.Request(method, ex.requestURI.rawPath ?: "/", headers, String(body, Charsets.UTF_8))
             val out = route(r, ex.requestURI.rawQuery, remote, secure)
             send(ex, out)
         } catch (e: Exception) {
@@ -140,7 +144,7 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
             return CardDav.Response(401, text, CardDav.TEXT, mapOf("WWW-Authenticate" to "Basic realm=\"$realm\", charset=\"UTF-8\""))
         }
         if (r.path.startsWith(Phones.PREFIX)) return Phones.handle(r, proxy.view())
-        if (isDav) return dav.handle(r)
+        if (isDav) return dav.handle(r, writer(who))
         if (who !is Access.Who.Admin) return CardDav.Response(403, "The status page takes the admin password", CardDav.TEXT)
         if (r.path == "/" && (r.method == "GET" || r.method == "HEAD")) return page.render(csrf, page.takeFlash(param(query, "m")), param(query, "shown"))
         if (r.method == "POST" && r.path in StatusPage.ACTIONS) {
@@ -155,6 +159,13 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
             return CardDav.Response(303, headers = mapOf("Location" to "/?m=" + page.flash(m)))
         }
         return CardDav.Response(404, "Not found", CardDav.TEXT)
+    }
+
+    /** What a program's password may: change own contacts if its write switch is on (and the key may, [Proxy.writer]). */
+    private fun writer(who: Access.Who): CardDav.Writer = when (who) {
+        is Access.Who.Local -> proxy.writer(proxy.state.localWrite(), "this computer")
+        is Access.Who.Device -> proxy.writer(who.device.write, who.device.label)
+        else -> CardDav.Writer.NONE
     }
 
     /** A query parameter (an id: a message's or a device password's to show once). */
@@ -212,6 +223,8 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
 
     companion object {
         private const val MAX_BODY = 1_000_000
+        /** A vCard PUT: a photo of up to 2 MiB in base64 and the rest. */
+        private const val MAX_PUT = 4_000_000
         val LOOPBACK: InetAddress = InetAddress.getLoopbackAddress()
         /** Headers and body must arrive within this time. */
         const val READ_SECONDS = 10

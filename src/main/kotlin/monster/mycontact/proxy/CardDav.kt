@@ -23,9 +23,24 @@ import javax.xml.parsers.DocumentBuilderFactory
  * ```
  *
  * PROPFIND, REPORT addressbook-multiget / addressbook-query / sync-collection (RFC 6578, the proxy's own tokens), GET
- * of vCard 3.0 or 4.0 (address-data version, Accept) with photos inline. Writing is refused (phase 3).
+ * of vCard 3.0 or 4.0 (address-data version, Accept) with photos inline.
+ *
+ * Writing (local-proxy-draft.md §11.4): PUT and DELETE of own contacts in the account's address books ([OwnWrites]),
+ * only when the request's [Writer] may (private mode, a key of scope "own", the password's write switch on); the
+ * write privileges are advertised only then and only for those. Received contacts, the own card, shared phonebooks
+ * and anything else: 403 ([OWN_ONLY]). PROPPATCH, MKCOL, MOVE, COPY and the like: 403.
  */
-class CardDav(private val view: () -> View) {
+class CardDav(private val writes: OwnWrites? = null, private val view: () -> View) {
+
+    /**
+     * Whether the request's password may change own contacts ([why] not, as the answer's text) and who it is ([by]:
+     * "this computer" or the device's name, for the note of a merged change).
+     */
+    class Writer(val may: Boolean, val by: String, val why: String?) {
+        companion object {
+            val NONE = Writer(false, "", "Read-only.")
+        }
+    }
 
     /** What one request sees: the snapshot (null before the first sync), the sync tokens, the chosen books. */
     class View(val snapshot: Snapshot?, val log: ChangeLog?, val chosen: Set<String>?) {
@@ -39,16 +54,21 @@ class CardDav(private val view: () -> View) {
 
     class Response(val status: Int, val body: String = "", val contentType: String? = null, val headers: Map<String, String> = emptyMap())
 
-    fun handle(r: Request): Response {
+    fun handle(r: Request, writer: Writer = Writer.NONE): Response {
         val dav = mapOf("DAV" to "1, 3, addressbook")
-        if (r.method == "OPTIONS") return Response(200, headers = dav + ("Allow" to "OPTIONS, GET, HEAD, PROPFIND, REPORT"))
-        val parts = r.path.removePrefix(ROOT.trimEnd('/')).split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it, Charsets.UTF_8) }
+        if (r.method == "OPTIONS") return Response(200, headers = dav + ("Allow" to "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT"))
+        val parts = try {
+            r.path.removePrefix(ROOT.trimEnd('/')).split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it, Charsets.UTF_8) }
+        } catch (_: IllegalArgumentException) {
+            return Response(400, "Bad path", TEXT, dav)
+        }
         val out = try {
             when (r.method) {
-                "PROPFIND" -> propfind(r, parts)
-                "REPORT" -> report(r, parts)
+                "PROPFIND" -> propfind(r, parts, writer)
+                "REPORT" -> report(r, parts, writer)
                 "GET", "HEAD" -> get(r, parts)
-                "PUT", "DELETE", "PROPPATCH", "MKCOL", "MOVE", "COPY", "POST", "LOCK", "UNLOCK" ->
+                "PUT", "DELETE" -> write(r, parts, writer)
+                "PROPPATCH", "MKCOL", "MOVE", "COPY", "POST", "LOCK", "UNLOCK" ->
                     Response(403, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:error xmlns:D=\"DAV:\"><D:need-privileges/></D:error>", XML)
                 else -> Response(405)
             }
@@ -59,6 +79,26 @@ class CardDav(private val view: () -> View) {
     }
 
     private class BadRequest(message: String) : Exception(message)
+
+    // ------------------------------------------------------------------ writing (OwnWrites)
+
+    /** PUT or DELETE of /dav/books/{book}/{card}: only own contacts in the account's address books, only if [w] may. */
+    private fun write(r: Request, parts: List<String>, w: Writer): Response {
+        if (parts.size != 3 || parts[0] != "books") return Response(403, OWN_ONLY, TEXT)
+        val v = view()
+        val b = v.book(parts[1]) ?: return Response(404, "No such address book.", TEXT)
+        if (b.kind != "book") return Response(403, OWN_ONLY, TEXT)
+        val name = parts[2]
+        val card = v.snapshot!!.cardsIn(b.id).firstOrNull { it.name == name }
+        if (if (card != null) card.ownId == null else reserved(name)) return Response(403, OWN_ONLY, TEXT)
+        if (r.method == "DELETE" && card == null) return Response(404, "No such contact.", TEXT)
+        if (!w.may || writes == null) return Response(403, w.why ?: "Read-only.", TEXT)
+        return if (r.method == "PUT") writes.put(b.id, name, r.body, r.header("If-Match"), r.header("If-None-Match"), w.by)
+            else writes.delete(b.id, name, r.header("If-Match"), w.by)
+    }
+
+    /** Write privileges for [b] (and the own cards in it) for this request: an account's address book, a writer that may. */
+    private fun writable(b: AddressBook, w: Writer) = w.may && writes != null && b.kind == "book"
 
     // ------------------------------------------------------------------ XML
 
@@ -135,14 +175,14 @@ class CardDav(private val view: () -> View) {
 
     private fun href(path: String) = "<D:href>${x(path)}</D:href>"
 
-    private fun common(displayName: String?, type: String): MutableMap<Prop, String> {
+    private fun common(displayName: String?, type: String, privileges: String = READ_ONLY): MutableMap<Prop, String> {
         val m = LinkedHashMap<Prop, String>()
         m[Prop(D, "resourcetype")] = type
         if (displayName != null) m[Prop(D, "displayname")] = x(displayName)
         m[Prop(D, "current-user-principal")] = href(PRINCIPAL)
         m[Prop(D, "principal-collection-set")] = href(ROOT + "principals/")
         m[Prop(C, "addressbook-home-set")] = href(HOME)
-        m[Prop(D, "current-user-privilege-set")] = READ_ONLY
+        m[Prop(D, "current-user-privilege-set")] = privileges
         return m
     }
 
@@ -150,8 +190,8 @@ class CardDav(private val view: () -> View) {
 
     private fun cardPath(b: AddressBook, card: Card) = bookPath(b) + URLEncoder.encode(card.name, Charsets.UTF_8).replace("+", "%20")
 
-    private fun collectionProps(v: View, b: AddressBook): Map<Prop, String> {
-        val m = common(b.name, "<D:collection/><C:addressbook/>")
+    private fun collectionProps(v: View, b: AddressBook, w: Writer): Map<Prop, String> {
+        val m = common(b.name, "<D:collection/><C:addressbook/>", if (writable(b, w)) READ_WRITE else READ_ONLY)
         val token = v.log?.token() ?: ""
         m[Prop(C, "addressbook-description")] = x(b.name)
         m[Prop(C, "supported-address-data")] = "<C:address-data-type content-type=\"text/vcard\" version=\"3.0\"/>" +
@@ -166,12 +206,12 @@ class CardDav(private val view: () -> View) {
         return m
     }
 
-    private fun cardProps(v: View, card: Card, withData: Boolean, version: String): Map<Prop, String> {
+    private fun cardProps(v: View, b: AddressBook, card: Card, withData: Boolean, version: String, w: Writer): Map<Prop, String> {
         val m = LinkedHashMap<Prop, String>()
         m[Prop(D, "resourcetype")] = ""
         m[Prop(D, "getetag")] = x(card.etag)
         m[Prop(D, "getcontenttype")] = "text/vcard; charset=utf-8"
-        m[Prop(D, "current-user-privilege-set")] = READ_ONLY
+        m[Prop(D, "current-user-privilege-set")] = if (card.ownId != null && writable(b, w)) READ_WRITE_CARD else READ_ONLY
         if (withData) m[Prop(C, "address-data")] = x(render(v, card, version))
         return m
     }
@@ -185,7 +225,7 @@ class CardDav(private val view: () -> View) {
 
     private fun bodyRoot(r: Request): Element? = if (r.body.isBlank()) null else parse(r.body).documentElement
 
-    private fun propfind(r: Request, parts: List<String>): Response {
+    private fun propfind(r: Request, parts: List<String>, w: Writer): Response {
         val root = bodyRoot(r)
         val requested = root?.let { if (child(it, D, "prop") != null) requested(it) else null }
         val version = root?.let { versionOf(it) } ?: "3.0"
@@ -202,17 +242,17 @@ class CardDav(private val view: () -> View) {
             }
             parts[0] == "books" && parts.size == 1 -> {
                 response(out, HOME, common(null, "<D:collection/>"), requested)
-                if (deep) for (b in v.books) response(out, bookPath(b), collectionProps(v, b), requested)
+                if (deep) for (b in v.books) response(out, bookPath(b), collectionProps(v, b, w), requested)
             }
             parts[0] == "books" && parts.size == 2 -> {
                 val b = v.book(parts[1]) ?: return Response(404)
-                response(out, bookPath(b), collectionProps(v, b), requested)
-                if (deep) for (card in v.snapshot!!.cardsIn(b.id)) response(out, cardPath(b, card), cardProps(v, card, wantsData(requested), version), requested)
+                response(out, bookPath(b), collectionProps(v, b, w), requested)
+                if (deep) for (card in v.snapshot!!.cardsIn(b.id)) response(out, cardPath(b, card), cardProps(v, b, card, wantsData(requested), version, w), requested)
             }
             parts[0] == "books" && parts.size == 3 -> {
                 val b = v.book(parts[1]) ?: return Response(404)
                 val card = v.snapshot!!.cardsIn(b.id).firstOrNull { it.name == parts[2] } ?: return Response(404)
-                response(out, cardPath(b, card), cardProps(v, card, wantsData(requested), version), requested)
+                response(out, cardPath(b, card), cardProps(v, b, card, wantsData(requested), version, w), requested)
             }
             else -> return Response(404)
         }
@@ -231,7 +271,7 @@ class CardDav(private val view: () -> View) {
         return if (path.startsWith(bookPath(b))) path.substring(bookPath(b).length) else null
     }
 
-    private fun report(r: Request, parts: List<String>): Response {
+    private fun report(r: Request, parts: List<String>, w: Writer): Response {
         if (parts.size != 2 || parts[0] != "books") return Response(403)
         val v = view()
         val b = v.book(parts[1]) ?: return Response(404)
@@ -245,22 +285,22 @@ class CardDav(private val view: () -> View) {
             "addressbook-multiget" -> for (e in children(root)) {
                 if (e.localName != "href") continue
                 val card = nameOf(b, e.textContent)?.let { cards[it] }
-                if (card == null) gone(out, e.textContent.trim()) else response(out, cardPath(b, card), cardProps(v, card, data, version), requested)
+                if (card == null) gone(out, e.textContent.trim()) else response(out, cardPath(b, card), cardProps(v, b, card, data, version, w), requested)
             }
             // filters are not applied: the collection is small, clients filter themselves (as the server)
-            "addressbook-query" -> for (card in cards.values) response(out, cardPath(b, card), cardProps(v, card, data, version), requested)
+            "addressbook-query" -> for (card in cards.values) response(out, cardPath(b, card), cardProps(v, b, card, data, version, w), requested)
             "sync-collection" -> {
                 val token = child(root, D, "sync-token")?.textContent?.trim().orEmpty()
                 val log = v.log
                 if (token.isEmpty() || log == null) {
-                    for (card in cards.values) response(out, cardPath(b, card), cardProps(v, card, data, version), requested)
+                    for (card in cards.values) response(out, cardPath(b, card), cardProps(v, b, card, data, version, w), requested)
                 } else {
                     val since = log.since(token) ?: return Response(403,
                         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>", XML)
                     val (changed, removed) = log.changes(b.id, since)
                     for (name in changed) {
                         val card = cards[name]
-                        if (card != null) response(out, cardPath(b, card), cardProps(v, card, data, version), requested)
+                        if (card != null) response(out, cardPath(b, card), cardProps(v, b, card, data, version, w), requested)
                         else gone(out, bookPath(b) + URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20"))
                     }
                     for (name in removed) gone(out, bookPath(b) + URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20"))
@@ -300,6 +340,17 @@ class CardDav(private val view: () -> View) {
         const val VCARD = "text/vcard; charset=utf-8"
         private const val HEAD = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"$C\" xmlns:CS=\"$CS\">"
         private const val READ_ONLY = "<D:privilege><D:read/></D:privilege><D:privilege><D:read-current-user-privilege-set/></D:privilege>"
+        /** An address book the request may write to: change, add and remove cards (not its properties). */
+        private const val READ_WRITE = READ_ONLY + "<D:privilege><D:write/></D:privilege><D:privilege><D:write-content/></D:privilege>" +
+            "<D:privilege><D:bind/></D:privilege><D:privilege><D:unbind/></D:privilege>"
+        /** An own contact the request may change. */
+        private const val READ_WRITE_CARD = READ_ONLY + "<D:privilege><D:write/></D:privilege><D:privilege><D:write-content/></D:privilege>"
+
+        /** The answer to a write anywhere but an own contact. */
+        const val OWN_ONLY = "Only your own contacts can be changed here (not received contacts, your own card or shared phonebooks)."
+
+        /** Names of cards the proxy makes itself (the own card, received contacts): never a new own contact's. */
+        fun reserved(name: String) = name == "me.vcf" || name.startsWith("r-")
 
         /** XML text and attributes: & < > " escaped, characters XML 1.0 forbids (C0 controls, lone surrogates) left out. */
         fun x(s: String): String = Phones.x(s)

@@ -12,13 +12,18 @@ import monster.mycontact.crypto.Tokens
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 
 /**
  * A stand-in server with one account ("me") that receives a contact from Bob (owner-signed mailbox key with an
  * individual address in pa), has an own contact and one linked to Bob (additions), its own profile with a photo, and
- * is a member of a shared phonebook Bob manages. Records the routes called: the proxy key reaches only reading ones.
+ * is a member of a shared phonebook Bob manages. Records the routes called: the proxy key reaches only reading ones,
+ * and with [scope] "own" also the own contact and photo writes (compare-and-set as the server: rc 5 with the current
+ * version, own/delete of a gone one {rc 0, gone}, [deleteLimit] deletes, then 409 limit; photos/delete only of
+ * photos the key put). [serve] answers over HTTP (for a whole Proxy).
  */
-class World {
+class World : AutoCloseable {
     val me = UUID.randomUUID().toString()
     val bob = UUID.randomUUID().toString()
     val ak = Aead.newKey()
@@ -67,6 +72,29 @@ class World {
     )
     val calls = ArrayList<String>()
     val listVersion = 1L
+    /** The key's scope ("read" or "own"), as the login answers it. */
+    var scope = "read"
+    /** Own contact id → its version (1 unless written). */
+    val ownVersions = HashMap<String, Long>()
+    /** Deleted own contacts (the trash): id → its version then. */
+    val deleted = LinkedHashMap<String, Long>()
+    var deleteLimit = 200
+    private var deletes = 0
+    /** Sealed photos the key stored (id → blob). */
+    val putPhotos = LinkedHashMap<String, ByteArray>()
+    /** Runs before an own/put is answered (a change made elsewhere at that moment). */
+    var beforePut: ((String) -> Unit)? = null
+    /** The server out of reach (HTTP: every request answers 503). */
+    @Volatile var down = false
+
+    /** Changes an own contact as another device would (a new version). */
+    fun changeOwn(id: String, edit: (JSONObject) -> Unit) {
+        edit(ownContacts.getValue(id))
+        ownVersions[id] = (ownVersions[id] ?: 1L) + 1
+    }
+
+    /** An own contact as the server holds it (opened). */
+    fun own(id: String): JSONObject? = ownContacts[id]
 
     init {
         ownContacts[linkedId]!!.put("lk", bob)
@@ -92,18 +120,66 @@ class World {
 
     val blobs = { id: String ->
         calls.add("/api/v2/photos/blob/$id")
-        if (id != photoId) throw ApiException(404, "not_found")
-        Aead.seal(photoKey, photo, Tokens.photoAad(UUID.fromString(photoId)))
+        putPhotos[id] ?: run {
+            if (id != photoId) throw ApiException(404, "not_found")
+            Aead.seal(photoKey, photo, Tokens.photoAad(UUID.fromString(photoId)))
+        }
     }
 
+    private fun ownKey() = AccountKeys.derive(ak, "own-contacts")
+
+    private fun writing(path: String) {
+        if (scope != "own") throw ApiException(403, "proxy_key_scope")
+    }
+
+    @Synchronized
     private fun answer(path: String, body: JSONObject): JSONObject {
         calls.add(path)
         return when (path) {
+            "/api/v2/own/put" -> {
+                writing(path)
+                val id = body.getString("id")
+                beforePut?.invoke(id)
+                val contact = JSONObject(String(Aead.open(ownKey(), B64.dec(body.getString("data")), Tokens.ownContactAad(me, id))))
+                val current = if (ownContacts.containsKey(id)) ownVersions[id] ?: 1L else deleted[id] ?: 0L
+                val asked = body.getLong("version")
+                if (asked != current) return JSONObject().put("rc", 5).put("version", current)
+                ownContacts[id] = contact
+                deleted.remove(id)
+                ownVersions[id] = current + 1
+                JSONObject().put("rc", 0).put("version", current + 1)
+            }
+            "/api/v2/own/delete" -> {
+                writing(path)
+                val id = body.getString("id")
+                if (!ownContacts.containsKey(id)) return JSONObject().put("rc", 0).put("gone", true)
+                val current = ownVersions[id] ?: 1L
+                if (body.getLong("version") != current) return JSONObject().put("rc", 5).put("version", current)
+                if (++deletes > deleteLimit) {
+                    deletes--
+                    throw ApiException(409, "limit")
+                }
+                ownContacts.remove(id)
+                ownVersions.remove(id)
+                deleted[id] = current + 1
+                JSONObject().put("rc", 0).put("version", current + 1)
+            }
+            "/api/v2/photos/put" -> {
+                writing(path)
+                putPhotos[body.getString("id")] = B64.dec(body.getString("data"))
+                JSONObject().put("rc", 0)
+            }
+            "/api/v2/photos/delete" -> {
+                writing(path)
+                val id = body.getString("id")
+                if (id == photoId) throw ApiException(403, "proxy_key_scope")
+                JSONObject().put("rc", if (putPhotos.remove(id) != null) 0 else 1)
+            }
             "/api/p/v1/login" -> {
                 if (body.getString("key") != keyId + "." + B64.enc(Kdf.hmacSha256(secret, "monster-pkey:auth".toByteArray()))) throw ApiException(401, "invalid_key")
                 val wrap = Aead.seal(Kdf.hmacSha256(secret, "monster-pkey:wrap".toByteArray()), ak, "monster-pkey:$keyId".toByteArray())
                 val dk = Aead.seal(Kdf.hmacSha256(secret, "monster-pkey:wrap".toByteArray()), myId.decryptionKey(), "monster-pkey-dk:$keyId".toByteArray())
-                JSONObject().put("userid", me).put("wrap", B64.enc(wrap)).put("dk", B64.enc(dk)).put("publicKey", B64.enc(myId.bundle().encoded()))
+                JSONObject().put("userid", me).put("wrap", B64.enc(wrap)).put("dk", B64.enc(dk)).put("publicKey", B64.enc(myId.bundle().encoded())).put("scope", scope)
             }
             "/api/v2/list/get" -> JSONObject().put("data", B64.enc(Aead.seal(AccountKeys.derive(ak, "connections"), list().toString().toByteArray(), Tokens.listAad(me))))
                 .put("version", 7).put("inbox", JSONArray())
@@ -125,7 +201,7 @@ class World {
                         .put("updated", "2026-12-12T10:00:00Z"))
                 }
                 val own = JSONArray()
-                for ((id, c) in ownContacts) own.put(JSONObject().put("id", id).put("version", 1).put("updated", "2026-12-12T10:00:00Z")
+                for ((id, c) in ownContacts) own.put(JSONObject().put("id", id).put("version", ownVersions[id] ?: 1L).put("updated", "2026-12-12T10:00:00Z")
                     .put("data", B64.enc(Aead.seal(AccountKeys.derive(ak, "own-contacts"), c.toString().toByteArray(), Tokens.ownContactAad(me, id)))))
                 JSONObject().put("upserts", upserts).put("ownUpserts", own).put("cursor", "c1").put("full", true)
             }
@@ -152,6 +228,41 @@ class World {
             "/api/account/logout" -> JSONObject()
             else -> throw ApiException(403, "proxy_key_scope")
         }
+    }
+
+    private var http: HttpServer? = null
+
+    /** Answers over HTTP on 127.0.0.1 (a Proxy logs in and syncs as with the real server); returns its address. */
+    @Synchronized
+    fun serve(): String {
+        val h = http ?: HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { h ->
+            h.createContext("/") { ex ->
+                try {
+                    val path = ex.requestURI.path
+                    val (status, bytes) = try {
+                        if (down) throw ApiException(503, "down")
+                        if (ex.requestMethod == "GET" && path.startsWith("/api/v2/photos/blob/")) 200 to blobs(path.substringAfterLast('/'))
+                        else {
+                            val body = ex.requestBody.use { String(it.readAllBytes()) }
+                            200 to answer(path, if (body.isBlank()) JSONObject() else JSONObject(body)).toString().toByteArray()
+                        }
+                    } catch (e: ApiException) {
+                        e.status to JSONObject().put("error", e.code ?: "x").toString().toByteArray()
+                    }
+                    ex.sendResponseHeaders(status, bytes.size.toLong())
+                    ex.responseBody.use { it.write(bytes) }
+                } finally {
+                    ex.close()
+                }
+            }
+            h.start()
+            http = h
+        }
+        return "http://127.0.0.1:${h.address.port}"
+    }
+
+    override fun close() {
+        http?.stop(0)
     }
 
     companion object {

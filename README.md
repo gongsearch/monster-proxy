@@ -6,10 +6,11 @@ a *proxy key*, syncs your end-to-end encrypted data like the app does, opens it 
 server never sees your contacts in plain text for this, and the proxy keeps serving its encrypted local copy when the
 service or the internet is down (for at most 30 days, see [Security](#security)).
 
-Read-only. Phase 1: this computer only, private accounts. Phase 2: [LAN mode](#lan-mode) with per-device passwords and
-TLS (self-signed, your own certificate files, or Let's Encrypt), [desk phone directories](#desk-phones). Not yet:
-writing via CardDAV (design: `docs/local-proxy-draft.md` in the server
-repository). **Company mode** (a company API key instead of a proxy key): see [Company mode](#company-mode).
+Phase 1: this computer only, private accounts, read-only. Phase 2: [LAN mode](#lan-mode) with per-device passwords
+and TLS (self-signed, your own certificate files, or Let's Encrypt), [desk phone directories](#desk-phones). Phase 3:
+[changing your own contacts](#writing-own-contacts) over CardDAV, with a key that may and only for the passwords you
+allow (design: `docs/local-proxy-draft.md` §11 in the server repository). **Company mode** (a company API key instead
+of a proxy key): see [Company mode](#company-mode).
 
 MIT licensed (`LICENSE`). Java 17 or newer.
 
@@ -25,26 +26,30 @@ default: all, also those added later):
 - your own contacts, with photos,
 - shared phonebooks you are a member of (each its own address book, merged as in the web).
 
-It never writes: the proxy key cannot change, share or delete anything (the server enforces it), and the inbox is
-only read; the apps process it.
+A read key never writes: it cannot change, share or delete anything (the server enforces it). A key made with "may
+change own contacts" also creates, changes and deletes your **own** contacts and their photos, nothing else (see
+[Writing own contacts](#writing-own-contacts)). Neither writes the connection list, and the inbox is only read; the
+apps process it.
 
 ## Get a proxy key
 
 In the app or on the web: **Settings → Local proxies → New proxy key**. It looks like `mcp_<id>.<secret>` and is
 shown once. Whoever has it can read your contacts (like a phone with the app); revoke it there when you stop using a
-proxy.
+proxy. Choose there whether it may change your own contacts (the scope, fixed when the key is made; make a new key to
+change it); the status page shows it ("may change own contacts" or "read only").
 
 ## Run
 
-    java -jar monster-proxy-0.3.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
+    java -jar monster-proxy-0.4.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
 
 Then open the status page **http://127.0.0.1:8380/**, log in with user `admin` and the admin password, paste the
 proxy key and choose the address books. Two passwords are made at the first start:
 
-    java -jar monster-proxy-0.3.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
-    java -jar monster-proxy-0.3.0-all.jar password        # the local password for your programs (<state>/local-password)
+    java -jar monster-proxy-0.4.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
+    java -jar monster-proxy-0.4.0-all.jar password        # the local password for your programs (<state>/local-password)
 
-The **local password only reads** contacts (CardDAV, LDAP, the desk phone files, from this computer); it never opens
+The **local password reads** contacts (CardDAV, LDAP, the desk phone files, from this computer), and changes your own
+contacts over CardDAV only if you switch that on (see [Writing own contacts](#writing-own-contacts)); it never opens
 the status page, so a program that keeps it in its settings cannot change the key, the devices or the LAN settings.
 The **admin password** opens the status page only (it reads no contacts). Your programs use user `monster` and the
 local password:
@@ -81,7 +86,7 @@ e.g. `monster-proxy page --state ~/.local/state/monster-proxy`.
 it needs `dpkg-deb` and `fakeroot`. `TYPE=rpm sh packaging/deb.sh` builds an `.rpm` (needs `rpmbuild`). The command it
 runs:
 
-    jpackage --type deb --name monster-proxy --app-version 0.3.0 --input <dir with monster-proxy.jar> \
+    jpackage --type deb --name monster-proxy --app-version 0.4.0 --input <dir with monster-proxy.jar> \
       --main-jar monster-proxy.jar --main-class monster.mycontact.proxy.Main --install-dir /opt \
       --add-modules java.base,java.net.http,java.xml,java.logging,java.naming,java.security.sasl,java.management,jdk.httpserver,jdk.crypto.ec,jdk.unsupported,java.sql
 
@@ -98,14 +103,14 @@ the `.msi`, and `SHA256SUMS`. Each file has a build provenance attestation; chec
 
 ### Docker
 
-    sh docker/build.sh                                    # builds monster-proxy:0.3.0 locally
-    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.3.0
+    sh docker/build.sh                                    # builds monster-proxy:0.4.0 locally
+    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.4.0
 
 With `--network host` it listens on the host's 127.0.0.1 (nothing else to set). Without host networking (bridged), opt
 in to container mode and publish the ports on 127.0.0.1 only:
 
     docker run -d --name monster-proxy -v monster-proxy:/data -e MONSTER_PROXY_LISTEN=0.0.0.0 -e MONSTER_PROXY_CONTAINER=1 \
-      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.3.0
+      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.4.0
 
 Then the host's clients reach the proxy from the container's default gateway; that address (and only that one, read
 from the container's routing table at start) counts as "this computer" for the status page and the local password,
@@ -162,6 +167,36 @@ For desk phones and other computers in your network. Switch it on on the status 
     the TSIG secret is never shown again).
 - In a Docker container LAN mode needs host networking (`--network host`), so the proxy sees the clients' addresses.
 
+## Writing own contacts
+
+With a key of scope "may change own contacts", CardDAV programs (Thunderbird, Apple Contacts, Evolution, DAVx⁵) can
+create, change and delete your **own contacts** (the ones you made, in your address books), as the app does:
+
+- **A switch per password, off by default.** Status page → *For your programs* → *Allow writing* for the local password,
+  and next to each device in *Devices* for that device's password. Without it the password only reads (403 "Writing is
+  switched off for this password"). The address books show write privileges (`current-user-privilege-set`) only to a
+  password that may write, and only for your own address books and your own contacts in them. Forgetting the key, or a
+  key of another account, switches all of them off again.
+- **What can be changed.** Own contacts only. Received contacts (other people's cards), your own card (profile),
+  shared phonebooks, contact groups, the address books themselves (PROPPATCH, MKCOL), LDAP and the desk phone files
+  never write (403 "Only your own contacts can be changed here"); company mode never writes.
+- **New contacts** (`PUT` with `If-None-Match: *`, or a name not used yet) go into the address book they are put in
+  (201); the program's file name for the card stays its name. **Changes** need `If-Match` with the card's ETag (428
+  without, 412 if the card changed meanwhile: the program loads it again). A program that changed a contact the app or
+  the web changed meanwhile: the proxy fetches the current one and applies the program's change on top, field by field;
+  where both changed the same field the other change stays and the program's value goes into the note ("Changed on
+  <this computer or the device> through the local proxy at <time>"). Fields a vCard cannot show (links, the other
+  address books) stay as they are. **Moving** a contact to another address book is a delete and a new contact (CardDAV
+  has no move); deleting a contact that is in several address books only takes it out of that one.
+- **Photos** in a card are stored as the app stores them (at most 720×720, JPEG, no metadata; at most 2 MiB, else 413;
+  JPEG, PNG, GIF, BMP, else 415). A card without a photo removes the contact's photo.
+- **Deleting** puts the contact into the trash of the app and the web for 30 days, where it shows who deleted it (the
+  key's name). The server lets one proxy key delete at most **200 own contacts a day** (UTC; then 403 "This proxy key
+  has deleted 200 contacts today", nothing deleted), and the app and the web show a notice when a proxy key deleted
+  contacts. A stolen key cannot remove photos it did not upload or touch anything but own contacts.
+- **No offline queue.** While the server cannot be reached a write answers 503 with `Retry-After: 60` and the program
+  tries again later; the local copy changes only after the server took a write.
+
 ## Desk phones
 
 The contacts with phone numbers as the phones' own directory formats (as our server's), read-only, with a device
@@ -213,7 +248,7 @@ or `MONSTER_API_KEY`); one state folder per instance, in one mode.
 From the bridge image: stop it, copy its volume into the proxy's state folder (or mount it as `/data`), and start the
 proxy with the same env file (`MONSTER_API_KEY`, `MONSTER_BRIDGE_TOKEN`, `MONSTER_URL`):
 
-    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.3.0
+    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.4.0
 
 Your systems keep calling the same endpoints with the same token. (Both images run as the user `monster` and keep
 the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.0 -p 127.0.0.1:8080:8080
@@ -245,11 +280,16 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
   damaged copy is made anew (the page says so). The rollback mark of the connection list (`list-marks.json`) refuses
   an older list than the proxy has seen.
 - **Local access.** Without LAN mode everything listens on 127.0.0.1 and needs a password (other users of the
-  computer reach 127.0.0.1 too): the local password to read, the admin password for the status page. Requests must name this computer in the Host header (127.0.0.1, localhost; in LAN mode
+  computer reach 127.0.0.1 too): the local password to read (and to change own contacts if switched on), the admin
+  password for the status page. Requests must name this computer in the Host header (127.0.0.1, localhost; in LAN mode
   also its LAN addresses and names and the names set on the status page; against DNS rebinding), and the status page's
   forms carry a token and are refused from other origins (CSRF); messages on the page come from the proxy only. Failed
   logins are limited per client address (20 a minute; IPv6 per /64), HTTP and LDAP together, except from this
   computer (other users there cannot lock you out; the passwords are random, about 115 bits).
+- **Writing.** Only with a key of scope "own" (the server enforces it: own contacts and photos, never the connection
+  list with its key pins) and only for passwords switched on (see [Writing own contacts](#writing-own-contacts)).
+  Nothing is signed: the proxy still holds no signing key. A request body is read up to 1 MB, a `PUT` of a card up to
+  4 MB once its password checked out.
 - **Connections.** A request's headers and body must arrive within 10 seconds; at most 16 requests at a time per
   client address (64 from this computer) and 400 connections in all. LDAP: 16 connections per address (64 from this
   computer); one that does not bind within 10 seconds is closed, a bound one after 10 idle minutes. Answers of the
@@ -260,7 +300,7 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
 ## Build from source
 
 In the app repository: `sh ./gradlew :monster-proxy:test :monster-proxy:fatJar`
-(`monster-proxy/build/libs/monster-proxy-0.3.0-all.jar`). In the public repository: `./gradlew build`.
+(`monster-proxy/build/libs/monster-proxy-0.4.0-all.jar`). In the public repository: `./gradlew build`.
 
 The proxy is built on the company library [monster-business](https://github.com/gongsearch/monster-business)
 (the app's shared e2e code, the rollback marks) plus the app's own-contact files (`e2e/Own.kt`, `e2e/Vcard.kt`,

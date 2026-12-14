@@ -128,6 +128,59 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
 
     fun hasKey() = key != null || company?.hasKey() == true
 
+    /** The key's scope as the server last answered it ("read", "own"; null before a login), kept in the state folder. */
+    val scope: String? get() = if (company != null) null else state.scope()
+
+    private fun noteScope(a: Account) = state.saveScope(a.scope)
+
+    // ------------------------------------------------------------------ writing own contacts (OwnWrites)
+
+    /**
+     * What a CardDAV client with this password may do ([switchOn]: the password's write switch; [by]: who, for the
+     * note of a conflict): write only in private mode, with a key of scope "own" and the switch on.
+     */
+    fun writer(switchOn: Boolean, by: String): CardDav.Writer = when {
+        company != null -> CardDav.Writer(false, by, "Company mode is read-only: change customers in your own system.")
+        key == null -> CardDav.Writer(false, by, "No proxy key yet.")
+        scope != Account.OWN -> CardDav.Writer(false, by, "This proxy key may only read. To change your own contacts here, make a key that may " +
+            "(app or web: Settings → Local proxies → New proxy key, \"may change own contacts\") and switch writing on for this password on the status page.")
+        !switchOn -> CardDav.Writer(false, by, "Writing is switched off for this password. Switch it on on the proxy's status page (admin password).")
+        else -> CardDav.Writer(true, by, null)
+    }
+
+    /** A write cannot be made now (no copy yet, the server out of reach): the client should try again later. */
+    class Unavailable(message: String) : Exception(message)
+
+    /**
+     * Runs a write on the server (OwnWrites) with the session and the current copy, under the sync lock (a sync never
+     * runs in between). [action] returns its answer and the next snapshot (null: unchanged), which becomes the copy
+     * only now, after the server took the write.
+     */
+    fun <T> writing(action: (Account, Snapshot) -> Pair<T, Snapshot?>): T {
+        if (company != null) throw Unavailable("company mode")
+        synchronized(lock) {
+            val k = key ?: throw Unavailable("No proxy key.")
+            val c = copy?.takeIf { !expired(it) } ?: throw Unavailable("No local copy yet (the first sync has not worked).")
+            trustProblem?.let { throw Unavailable(it) }
+            val (answer, next) = try {
+                withAccount(k) { a -> action(a, c.snapshot) }
+            } catch (e: Exception) {
+                if (revoked(e)) {
+                    lastError = describe(e)
+                    dropRevoked()
+                }
+                throw e
+            }
+            if (next != null) {
+                c.log.advance(next, clock())
+                val n = State.Copy(next, c.log)
+                copy = n
+                state.saveCopy(k, n)
+            }
+            return answer
+        }
+    }
+
     fun start() {
         started = true
         company?.start()
@@ -173,8 +226,10 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
             if (before != null && before.snapshot.userId != a.userId) {
                 state.deleteCopy()
                 state.chooseBooks(null)
+                state.resetWrite()
                 copy = null
             }
+            noteScope(a)
             // what the proxy learnt belongs to the account: kept for the same one (sealed anew), else started anew. A
             // damaged trust file stays as it is (syncs stay stopped) until the key is forgotten.
             val t = trust
@@ -294,7 +349,10 @@ class Proxy(val state: State, val serverUrl: String, private val interval: Long 
     private fun login(k: ProxyKey): Account {
         account = null
         closeLive()
-        return Account.login(k, Server(serverUrl)).also { account = it }
+        return Account.login(k, Server(serverUrl)).also {
+            account = it
+            noteScope(it)
+        }
     }
 
     private fun describe(e: Exception): String = when {

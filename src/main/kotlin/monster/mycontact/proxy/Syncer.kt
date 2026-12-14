@@ -133,16 +133,16 @@ object Syncer {
             cards.add(Card(name, "mycontact-r-$owner", contact, photo(x.photo), ids, ids.map { bookName.getValue(it) }))
         }
 
-        // own contacts (not those that are additions to an active received contact)
+        // own contacts (not those that are additions to an active received contact); a name a CardDAV client gave one
+        // made through the proxy stays
+        val hrefsBefore = previous?.takeIf { it.userId == c.userId }?.hrefs ?: emptyMap()
+        val hrefs = LinkedHashMap<String, String>()
         for (row in own) {
             val link = Json.str(row.contact, "lk")
             if (link != null && link in active) continue
-            val ids = inBooks(Own.effectiveOwnBooks(list, row.id))
-            val contact = Json.copy(row.contact)
-            contact.remove("lk")
-            val ph = contact.optJSONObject("ph")
-            contact.remove("ph")
-            cards.add(Card("o-${row.id}.vcf", uidOf(contact, row.id), cleanOwn(contact), photo(ph), ids, ids.map { bookName.getValue(it) }))
+            val name = hrefsBefore[row.id]?.also { hrefs[row.id] = it } ?: ownName(row.id)
+            val ph = row.contact.optJSONObject("ph")
+            cards.add(ownCard(row.id, row.version, row.contact, name, inBooks(Own.effectiveOwnBooks(list, row.id, row.contact)), bookName, photo(ph)))
         }
 
         // shared phonebooks, each its own collection; when they cannot be read now, the last state stays
@@ -167,13 +167,27 @@ object Syncer {
 
         val pins = LinkedHashMap<String, String>()
         for (k in fps.keySet()) Json.str(fps, k)?.let { pins[k] = it }
-        return Snapshot(now, c.userId, VCards.displayName(me), collections, cards, photos, pins, problems, kept, signed)
+        return Snapshot(now, c.userId, VCards.displayName(me), collections, cards, photos, pins, problems, kept, signed, hrefs)
+    }
+
+    /** The card name of an own contact that has no name of a client's. */
+    fun ownName(id: String) = "o-$id.vcf"
+
+    /**
+     * The card of an own contact [id] as stored ([stored], at [version]): in the address books [books] (ids the
+     * snapshot has; [bookName] their names), with the photo [photoId] (an id of the snapshot's photos, or null).
+     */
+    fun ownCard(id: String, version: Long, stored: JSONObject, name: String, books: List<String>, bookName: Map<String, String>, photoId: String?): Card {
+        val contact = Json.copy(stored)
+        contact.remove("lk")
+        contact.remove("ph")
+        return Card(name, uidOf(contact, id), cleanOwn(contact), photoId, books, books.map { bookName.getValue(it) }, id, version, Json.copy(stored))
     }
 
     private fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString().substring(0, 10)
 
     /** The UID of an own contact: the one its client gave it (kept in its raw lines), else ours. */
-    private fun uidOf(contact: JSONObject, id: String): String {
+    fun uidOf(contact: JSONObject, id: String): String {
         for (line in Json.strings(contact.optJSONArray("raw"))) if (line.regionMatches(0, "UID:", 0, 4, ignoreCase = true)) return line.substring(4).trim()
         return "mycontact-o-$id"
     }

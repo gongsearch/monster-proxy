@@ -33,7 +33,8 @@ class FileSecretStore(private val dir: File) : SecretStore {
 
 /**
  * The state folder (0700; files 0600): the proxy key, the local password and the admin password (through the
- * [SecretStore]), the settings (config.json: the chosen address books), the rollback marks of the list
+ * [SecretStore]), the settings (config.json: the chosen address books, the local password's write switch, the key's
+ * scope as last seen), the rollback marks of the list
  * (list-marks.json, monster-business's FileMarks), the local copy (copy.sealed: the last snapshot and the sync tokens,
  * sealed with a key derived from the proxy key, so the proxy serves without the network) and the keys the proxy
  * learnt to trust (trust.sealed: pinned fingerprints and the mailboxes seen with a signed key; fails closed).
@@ -76,10 +77,17 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
     fun forgetAccount(privateMode: Boolean) {
         File(dir, CONFIG).delete()
         secrets.delete(PASSWORD)
+        Devices(dir).clearWrite()
         if (privateMode) {
             File(dir, MARKS).delete()
             deleteTrust()
         }
+    }
+
+    /** Another account's key: the write switches go off (they were set for the other one's contacts). */
+    fun resetWrite() {
+        setLocalWrite(false)
+        Devices(dir).clearWrite()
     }
 
     // ------------------------------------------------------------------ settings
@@ -90,9 +98,28 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
         return (0 until a.length()).mapNotNull { a.optString(it).ifEmpty { null } }.toSet()
     }
 
-    fun chooseBooks(books: Set<String>?) {
+    fun chooseBooks(books: Set<String>?) = changeConfig { c -> if (books == null) c.remove("books") else c.put("books", JSONArray(books.sorted())) }
+
+    /**
+     * The local password may change own contacts through CardDAV (local-proxy-draft.md §11.4): the switch on the status
+     * page, off by default. Device passwords have their own ([Devices.Device.write]).
+     */
+    fun localWrite(): Boolean = config().optBoolean("localWrite", false)
+
+    fun setLocalWrite(on: Boolean) = changeConfig { if (on) it.put("localWrite", true) else it.remove("localWrite") }
+
+    /** The proxy key's scope as the last login answered it ("read" or "own"; null before one), for the status page. */
+    fun scope(): String? = config().optString("scope").ifEmpty { null }
+
+    fun saveScope(scope: String?) {
+        if (scope == scope()) return
+        changeConfig { if (scope == null) it.remove("scope") else it.put("scope", scope) }
+    }
+
+    @Synchronized
+    private fun changeConfig(change: (JSONObject) -> Unit) {
         val c = config()
-        if (books == null) c.remove("books") else c.put("books", JSONArray(books.sorted()))
+        change(c)
         writePrivate(File(dir, CONFIG), c.toString(2).toByteArray(Charsets.UTF_8))
     }
 

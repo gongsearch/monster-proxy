@@ -10,8 +10,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Read passwords for the devices in the LAN (local-proxy-draft.md §5): each desk phone or computer gets its own,
- * shown once when it is added, revocable on its own. Kept in `devices.json` (0600) in the state folder, as
+ * Passwords for the devices in the LAN (local-proxy-draft.md §5): each desk phone or computer gets its own, shown
+ * once when it is added, revocable on its own; they read, and change own contacts only if switched on for that device
+ * (§11.4). Kept in `devices.json` (0600) in the state folder, as
  * `HMAC-SHA256("monster-proxy:device", password)` only.
  *
  * Why a fast hash and not PBKDF2/scrypt: the passwords are made here (20 characters from 56, about 115 bits), never
@@ -23,9 +24,12 @@ import javax.crypto.spec.SecretKeySpec
  */
 class Devices(private val dir: File) {
 
-    class Device(val id: String, val label: String, val created: Long, val hash: String, @Volatile var lastUsed: Long?) {
+    /** [write]: this device's password may change own contacts (local-proxy-draft.md §11.4; off by default). */
+    class Device(val id: String, val label: String, val created: Long, val hash: String, @Volatile var lastUsed: Long?, val write: Boolean = false) {
         fun toJson(): JSONObject = JSONObject().put("id", id).put("label", label).put("created", created).put("hash", hash)
-            .put("lastUsed", lastUsed ?: JSONObject.NULL)
+            .put("lastUsed", lastUsed ?: JSONObject.NULL).also { if (write) it.put("write", true) }
+
+        fun withWrite(on: Boolean) = Device(id, label, created, hash, lastUsed, on)
     }
 
     private val file = File(dir, FILE)
@@ -61,6 +65,25 @@ class Devices(private val dir: File) {
         devices = left
         save()
         return true
+    }
+
+    /** Switches writing on or off for one device; false if there is no such device. */
+    @Synchronized
+    fun setWrite(id: String, on: Boolean): Boolean {
+        reload(force = true)
+        if (devices.none { it.id == id }) return false
+        devices = devices.map { if (it.id == id) it.withWrite(on) else it }
+        save()
+        return true
+    }
+
+    /** Writing off for every device (the key was forgotten or belongs to another account now). */
+    @Synchronized
+    fun clearWrite() {
+        reload(force = true)
+        if (devices.none { it.write }) return
+        devices = devices.map { it.withWrite(false) }
+        save()
     }
 
     /** The device with this password, or null. Constant time per device; every device is compared. */
@@ -99,7 +122,7 @@ class Devices(private val dir: File) {
             val a = JSONObject(text).optJSONArray("devices") ?: JSONArray()
             (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
                 Device(it.getString("id"), it.getString("label"), it.optLong("created"), it.getString("hash"),
-                    if (it.isNull("lastUsed")) null else it.optLong("lastUsed"))
+                    if (it.isNull("lastUsed")) null else it.optLong("lastUsed"), it.optBoolean("write", false))
             }
         } catch (e: Exception) {
             monster.mycontact.android.e2e.Log.w("proxy.Devices", "devices.json is damaged; no device passwords work until it is fixed or a device is added", e)

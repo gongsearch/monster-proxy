@@ -33,7 +33,7 @@ object VCards {
         .replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
     /** A kept line of an imported card: one line, and not one that ends or starts a card (security review 2026-12-09). */
-    private fun safeRawLine(line: String): Boolean {
+    fun safeRawLine(line: String): Boolean {
         val upper = line.uppercase(Locale.ROOT)
         return line.isNotEmpty() && controlFree(line) == line && line.indexOf('\n') < 0 &&
             !upper.startsWith("BEGIN:") && !upper.startsWith("END:") && !upper.startsWith("VERSION:") && !upper.startsWith("PRODID:")

@@ -47,12 +47,16 @@ class ProxyKey private constructor(val id: String, private val secret: ByteArray
 }
 
 /**
- * The account opened with a proxy key: the session on the server and the keys. The Ctx is marked as acting with no
- * permission, so the shared code treats it as read-only (Lists.load merges the inbox for reading and never writes; a
- * write would fail here before it reaches the server, which refuses it anyway: proxy_key_scope).
+ * The account opened with a proxy key: the session on the server, the keys and the key's [scope]. The Ctx is marked as
+ * acting with no permission, so the shared code never writes the connection list (Lists.load merges the inbox for
+ * reading only; a list write would fail here before it reaches the server, which refuses it anyway: proxy_key_scope). A
+ * key of scope "own" writes own contacts and their photos only (OwnWrites, through Own.put/delete and Photos).
  */
-class Account(val server: Server, val ctx: Ctx) {
+class Account(val server: Server, val ctx: Ctx, val scope: String = READ) {
     val userId: String get() = ctx.userId
+
+    /** The key may change the account's own contacts (scope "own", local-proxy-draft.md §11.3). */
+    val mayWriteOwn: Boolean get() = scope == OWN
 
     val blobs = Photos.Blobs { id -> server.get("/api/v2/photos/blob/$id") }
 
@@ -61,25 +65,34 @@ class Account(val server: Server, val ctx: Ctx) {
     }
 
     companion object {
+        /** The scopes of a proxy key (fixed at its creation): read, or read plus own contacts. */
+        const val READ = "read"
+        const val OWN = "own"
+
         /** Read-only: no permission that may write the list (Lists.LIST_WRITERS). */
         val READ_ONLY: JSONObject get() = JSONObject().put("permissions", JSONArray()).put("proxy", true)
 
         /**
-         * POST /api/p/v1/login {key} → {userid, wrap, dk, publicKey}: a decrypt-only identity, whose X-Wing key must match
-         * the public key; it opens what was boxed to the account but cannot sign. 401 key_outdated: a key made before dk.
+         * POST /api/p/v1/login {key} → {userid, wrap, dk, publicKey, scope}: a decrypt-only identity, whose X-Wing key must
+         * match the public key; it opens what was boxed to the account but cannot sign. 401 key_outdated: a key made
+         * before dk. scope: "own" lets the key change own contacts (§11.3.1), anything else counts as "read".
          */
         fun login(key: ProxyKey, server: Server): Account {
             server.reset()
-            val ctx = open(key, server)
-            return Account(server, ctx)
+            val (ctx, scope) = openScoped(key, server)
+            return Account(server, ctx, scope)
         }
 
         /** The login over any transport (the tests run it against a stand-in). */
-        fun open(key: ProxyKey, t: Transport): Ctx {
+        fun open(key: ProxyKey, t: Transport): Ctx = openScoped(key, t).first
+
+        /** The login: the opened account and the key's scope. */
+        fun openScoped(key: ProxyKey, t: Transport): Pair<Ctx, String> {
             val r = t.post("/api/p/v1/login", JSONObject().put("key", key.loginKey))
             val accountKey = key.openWrap(r.getString("wrap"))
             val keys = AccountFlows.openDecryptOnly(r.getString("userid"), accountKey, key.openDk(r.getString("dk")), r.getString("publicKey"))
-            return Ctx(t, keys, acting = READ_ONLY)
+            val scope = if (r.optString("scope") == OWN) OWN else READ
+            return Ctx(t, keys, acting = READ_ONLY) to scope
         }
     }
 }

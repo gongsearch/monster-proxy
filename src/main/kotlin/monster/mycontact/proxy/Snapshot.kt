@@ -19,11 +19,14 @@ class AddressBook(val id: String, val name: String, val kind: String) {
 }
 
 /**
- * One contact as served: [name] its file name in the collections ("r-<owner>.vcf", "o-<id>.vcf", "me.vcf",
- * "<uid>.vcf" in a phonebook), the contact (API format, ready to render), its photo (an id of [Snapshot.photos]), the
- * collections it is in and its categories (the names of its address books).
+ * One contact as served: [name] its file name in the collections ("r-<owner>.vcf", "o-<id>.vcf" or the name a CardDAV
+ * client gave it when it made the contact here, "me.vcf", "<uid>.vcf" in a phonebook), the contact (API format, ready
+ * to render), its photo (an id of [Snapshot.photos]), the collections it is in and its categories (the names of its
+ * address books). An own contact (one the proxy may change, OwnWrites) also has [ownId], its [version] on the server
+ * (compare-and-set) and [stored], the contact as stored (with what the vCard does not show: b, lk, ph, raw lines).
  */
-class Card(val name: String, val uid: String, val contact: JSONObject, val photo: String?, val collections: List<String>, val categories: List<String>) {
+class Card(val name: String, val uid: String, val contact: JSONObject, val photo: String?, val collections: List<String>, val categories: List<String>,
+           val ownId: String? = null, val version: Long = 0, val stored: JSONObject? = null) {
     /** Changes with everything that goes into the vCard. */
     val etag: String by lazy {
         val text = Json.canonical(contact) + "\n" + (photo ?: "") + "\n" + categories.joinToString("\n")
@@ -32,10 +35,11 @@ class Card(val name: String, val uid: String, val contact: JSONObject, val photo
 
     fun toJson(): JSONObject = JSONObject().put("name", name).put("uid", uid).put("c", contact).put("ph", photo ?: JSONObject.NULL)
         .put("in", Json.array(collections)).put("cat", Json.array(categories))
+        .also { o -> if (ownId != null) o.put("own", ownId).put("v", version).put("s", stored ?: JSONObject.NULL) }
 
     companion object {
         fun fromJson(o: JSONObject) = Card(o.getString("name"), o.getString("uid"), o.getJSONObject("c"), Json.str(o, "ph"),
-            Json.strings(o.optJSONArray("in")), Json.strings(o.optJSONArray("cat")))
+            Json.strings(o.optJSONArray("in")), Json.strings(o.optJSONArray("cat")), Json.str(o, "own"), o.optLong("v"), o.optJSONObject("s"))
     }
 }
 
@@ -60,8 +64,20 @@ class Snapshot(
     val kept: Map<String, Long> = emptyMap(),
     /** Mailboxes whose key came signed in this sync (not stored here: the proxy keeps them in State.Trust). */
     val signed: Set<String> = emptySet(),
+    /**
+     * Own contact id → the card name a CardDAV client gave it when it made the contact through the proxy (its href
+     * stays valid); other own contacts are "o-<id>.vcf".
+     */
+    val hrefs: Map<String, String> = emptyMap(),
 ) {
     fun collection(id: String) = collections.firstOrNull { it.id == id }
+
+    /** The own contact [id]'s card, or null. */
+    fun ownCard(id: String) = cards.firstOrNull { it.ownId == id }
+
+    /** This snapshot with other cards, photos and names (after a write through the proxy; [at] stays: the last sync's time). */
+    fun with(cards: List<Card>, photos: Map<String, VCards.Photo>, hrefs: Map<String, String>) =
+        Snapshot(at, userId, title, collections, cards, photos, pins, problems, kept, signed, hrefs)
 
     fun cardsIn(collection: String): List<Card> = cards.filter { collection in it.collections }
 
@@ -73,6 +89,7 @@ class Snapshot(
         return JSONObject().put("at", at).put("user", userId).put("title", title)
             .put("collections", JSONArray(collections.map { it.toJson() })).put("cards", JSONArray(cards.map { it.toJson() }))
             .put("photos", ph).put("pins", JSONObject(pins)).put("problems", Json.array(problems)).put("kept", JSONObject(kept))
+            .put("hrefs", JSONObject(hrefs))
     }
 
     companion object {
@@ -87,9 +104,12 @@ class Snapshot(
             o.optJSONObject("pins")?.let { p -> for (k in p.keySet()) Json.str(p, k)?.let { pins[k] = it } }
             val kept = LinkedHashMap<String, Long>()
             o.optJSONObject("kept")?.let { k -> for (n in k.keySet()) kept[n] = k.optLong(n) }
+            val hrefs = LinkedHashMap<String, String>()
+            o.optJSONObject("hrefs")?.let { h -> for (k in h.keySet()) Json.str(h, k)?.let { hrefs[k] = it } }
             return Snapshot(o.getLong("at"), o.getString("user"), o.optString("title"),
                 Json.objects(o.optJSONArray("collections")).map { AddressBook.fromJson(it) },
-                Json.objects(o.optJSONArray("cards")).map { Card.fromJson(it) }, photos, pins, Json.strings(o.optJSONArray("problems")), kept)
+                Json.objects(o.optJSONArray("cards")).map { Card.fromJson(it) }, photos, pins, Json.strings(o.optJSONArray("problems")), kept,
+                hrefs = hrefs)
         }
     }
 }

@@ -11,7 +11,10 @@ import java.util.UUID
 /**
  * Own contacts and address books (sharing-model §7.6, §7.7; docs/e2e-spec.md §7.6), as the web's src/e2e/own.js: own
  * contacts are blobs sealed with a key derived from AK (compare-and-set per contact, tombstones for syncing devices);
- * address books and memberships live in the connection list. Same answers as the server's OwnContacts and AddressBooks.
+ * address books live in the connection list, an own contact's memberships in the contact itself (b; earlier in the
+ * list's ob, still read; see "address books inside the contact" below). Same answers as the server's OwnContacts and
+ * AddressBooks. Deleted own contacts stay restorable for 30 days (listDeleted, restoreOwn). The local proxy compiles
+ * this file: what it uses for writing is listed under "for the local proxy".
  */
 object Own {
     const val MAX_CONTACTS = 10_000
@@ -119,8 +122,73 @@ object Own {
         val named = n.has("g") || n.has("f") || n.has("c") || result.has("nk") || result.has("o") || result.has("p") || result.has("m") ||
             (result.has("lk") && result.length() > 2)
         if (!named) return null
+        cleanBooks(contact.opt("b"))?.let { result.put("b", it) } // its address books, after the check above: b names nobody
         if (Json.canonical(result).toByteArray(Charsets.UTF_8).size > MAX_BLOB) return null
         return result
+    }
+
+    // ------------------------------------------------------------------ address books inside the contact (§11.2)
+    //
+    // An own contact carries its address books in its own sealed blob: b: [bookId…] (docs/local-proxy-draft.md §11.2
+    // in the API repo). Before, they lived in the connection list (ob: {id: [bookId…]}), which a proxy key never writes.
+    // Readers take b when the contact has it, else the list's ob entry; a contact linked to a received one shows that
+    // one's books (ol). Every write by a full client puts b in, and the list's ob entry of a contact that carries b is
+    // dropped on the next list write (Lists.noteConverted). Same rules as the web's src/e2e/ownbooks.js; shared vectors
+    // in OwnBooksTest and the web's test/e2e/ownbooks.test.js.
+
+    private val BOOK_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+    /** The b of a contact as cleaning keeps it: distinct book ids, at most 50; null if the contact has none. */
+    fun cleanBooks(b: Any?): JSONArray? {
+        if (b !is JSONArray) return null
+        return Json.array(strings(b).filter { BOOK_ID.matches(it) }.take(MAX_BOOKS))
+    }
+
+    /** Ids of the address books the list knows. */
+    fun knownBooks(list: JSONObject?): Set<String> = Json.objects(list?.optJSONArray("ab")).mapNotNull { it.opt("id") as? String }.toSet()
+
+    /** True if the contact carries its address books itself. */
+    fun carriesBooks(contact: JSONObject?): Boolean = contact?.opt("b") is JSONArray
+
+    /** True if an own contact still has its books only in the list (it is converted when a full client writes it). */
+    fun needsConversion(contact: JSONObject?): Boolean = !carriesBooks(contact)
+
+    private fun linkedIn(list: JSONObject?, id: String): JSONObject? {
+        val owner = list?.optJSONObject("ol")?.let { Json.str(it, id) } ?: return null
+        return Json.objects(list.optJSONArray("in")).firstOrNull { it.opt("o")?.toString() == owner }
+    }
+
+    /**
+     * The address books an own contact is in: those of the received contact it is linked to, else its own b (only books
+     * the list still knows: a deleted book stays in b until the contact is written again), else the list's ob entry.
+     */
+    fun contactBooks(list: JSONObject?, id: String, contact: JSONObject?): List<String> {
+        linkedIn(list, id)?.let { return strings(it.opt("b")) }
+        if (carriesBooks(contact)) {
+            val known = knownBooks(list)
+            return strings(contact!!.opt("b")).filter { it in known }
+        }
+        return strings(list?.optJSONObject("ob")?.opt(id))
+    }
+
+    /** A copy of the contact carrying these books (only books the list knows), as every full client writes it. */
+    fun withBooks(list: JSONObject?, contact: JSONObject, books: List<String>): JSONObject {
+        val known = knownBooks(list)
+        return Json.copy(contact).put("b", Json.array(books.distinct().filter { it in known }))
+    }
+
+    /** The contact without b (for the phone, exports and phonebooks: the books travel beside it). */
+    fun withoutBooks(contact: JSONObject): JSONObject = if (contact.has("b")) Json.copy(contact).also { it.remove("b") } else contact
+
+    /** Drops the list's ob entries of these own contacts (they carry b now); true if the list changed. */
+    fun dropConverted(list: JSONObject, ids: Collection<String>): Boolean {
+        val ob = list.optJSONObject("ob") ?: return false
+        var changed = false
+        for (id in ids) if (ob.has(id)) {
+            ob.remove(id)
+            changed = true
+        }
+        return changed
     }
 
     // ------------------------------------------------------------------ storage
@@ -128,8 +196,7 @@ object Own {
     private fun ownKey(c: Ctx) = AccountKeys.derive(c.keys.accountKey, "own-contacts")
 
     /** Writes an own contact under a given id (a key change, restoring a backup); false if the id is taken. */
-    fun putOwn(c: Ctx, id: String, contact: JSONObject): Boolean =
-        c.v2("own/put", JSONObject().put("id", id).put("data", seal(c, id, contact)).put("version", 0)).optInt("rc", -1) == 0
+    fun putOwn(c: Ctx, id: String, contact: JSONObject): Boolean = put(c, id, contact, 0).rc == 0
 
     private fun seal(c: Ctx, id: String, contact: JSONObject): String =
         B64.enc(Aead.seal(ownKey(c), Lists.json(contact), Tokens.ownContactAad(c.userId, id)))
@@ -138,6 +205,20 @@ object Own {
         Lists.parse(Aead.open(ownKey(c), B64.dec(data), Tokens.ownContactAad(c.userId, id)))
 
     class Row(val id: String, val version: Long, val updated: Any?, val contact: JSONObject)
+
+    // b of the contacts last read, per account ("user/id"): effectiveOwnBooks(list, id) without the contact reads it
+    private val booksSeen = java.util.concurrent.ConcurrentHashMap<String, JSONArray>()
+    // the account of the list is not in it: the last Ctx that read own contacts names it (one account per process
+    // in the proxy; the app passes the contact)
+    @Volatile private var lastUser: String? = null
+    @Suppress("UNUSED_PARAMETER")
+    private fun keyOf(list: JSONObject, id: String) = (lastUser ?: "") + "/" + id
+
+    private fun remember(c: Ctx, id: String, contact: JSONObject) {
+        lastUser = c.userId
+        val b = contact.opt("b") as? JSONArray
+        if (b != null) booksSeen[c.userId + "/" + id] = b else booksSeen.remove(c.userId + "/" + id)
+    }
 
     /** All own contacts (the full sync's own part). */
     fun rows(c: Ctx): List<Row> {
@@ -150,7 +231,63 @@ object Own {
                 Log.w(TAG, "An own contact does not open", e)
             }
         }
+        for (row in out) remember(c, row.id, row.contact)
+        Lists.noteConverted(c, out.filter { carriesBooks(it.contact) }.map { it.id })
         return out
+    }
+
+    // ------------------------------------------------------------------ for the local proxy (phase 3, §11.4)
+    //
+    // What the proxy needs to write own contacts, so that it does not copy code (it compiles this file):
+    //   Own.parseVcard(text)                  vCard text (3.0/4.0) → own contacts, cleaned as an import (photo: contact.photo {t, data})
+    //   Own.forBook(list, contact, bookId)    the contact cleaned and carrying b = [bookId] (a PUT into /dav/books/<id>/)
+    //   Own.contactBooks(list, id, contact)   the books a contact is in (b, else the list's ob; linked: the received one's)
+    //   Own.sealContact(c, id, contact)       the sealed blob (base64) as own/put takes it
+    //   Own.put(c, id, contact, version)      own/put: Written(rc, version); rc 0 = written (version = the new one),
+    //                                         rc 5 = changed meanwhile (version = the current one); version 0 creates
+    //   Own.delete(c, id, version)            own/delete: Written(rc, version, gone); rc 5 as above; a key over its
+    //                                         daily limit gets ApiException 409 "limit"
+    //   Own.rows(c), Own.open(c, id, data)    reading (the trash: Own.listDeleted)
+    // None of these write the connection list (a proxy key never does).
+
+    /** The answer of own/put or own/delete: rc 0 = done (version: the new one), 5 = changed meanwhile (the current one). */
+    class Written(val rc: Int, val version: Long, val gone: Boolean = false) {
+        val ok get() = rc == 0
+        val changed get() = rc == CHANGED
+    }
+
+    /** The sealed blob of an own contact for this id (base64), as own/put takes it. */
+    fun sealContact(c: Ctx, id: String, contact: JSONObject): String = seal(c, id, contact)
+
+    /** own/put with this version (0 creates; a tombstone's version restores). Remembers b for the readers here. */
+    fun put(c: Ctx, id: String, contact: JSONObject, version: Long): Written {
+        val r = c.v2("own/put", JSONObject().put("id", id).put("data", seal(c, id, contact)).put("version", version))
+        val w = Written(r.optInt("rc", -1), r.optLong("version"))
+        if (w.ok) {
+            remember(c, id, contact)
+            if (carriesBooks(contact)) Lists.noteConverted(c, listOf(id))
+        }
+        return w
+    }
+
+    /** own/delete with this version (compare-and-set); gone: there was no such contact (any more). */
+    fun delete(c: Ctx, id: String, version: Long): Written {
+        val r = c.v2("own/delete", JSONObject().put("id", id).put("version", version))
+        return Written(r.optInt("rc", -1), r.optLong("version"), r.optBoolean("gone"))
+    }
+
+    /** Own contacts from vCard text, cleaned as an import (null entries left out); a card's photo stays in contact.photo. */
+    fun parseVcard(text: String): List<JSONObject> = Vcard.parseVcards(text).contacts.mapNotNull { raw ->
+        clean(raw)?.also { cleaned ->
+            cleaned.remove("b")
+            raw.optJSONObject("photo")?.let { cleaned.put("photo", it) }
+        }
+    }
+
+    /** The contact cleaned (null if invalid) and carrying b = [bookId] (only if the list knows that book). */
+    fun forBook(list: JSONObject?, contact: JSONObject, bookId: String): JSONObject? {
+        val cleaned = clean(contact) ?: return null
+        return withBooks(list, cleaned, listOf(bookId))
     }
 
     // ------------------------------------------------------------------ address books (AddressBooks)
@@ -163,50 +300,103 @@ object Own {
         list.put("abv", list.optLong("abv", 0) + 1)
     }
 
-    private fun setOwnBooks(list: JSONObject, id: String, books: List<String>, bumpIt: Boolean) {
-        val valid = bookIds(list)
-        ob(list).put(id, Json.array(books.distinct().filter { it in valid }))
-        if (bumpIt) bump(list)
-    }
-
     private fun removeOwn(list: JSONObject, id: String) {
         ob(list).remove(id)
         ol(list).remove(id)
     }
 
-    private fun linkedEntry(list: JSONObject, id: String): JSONObject? = Json.str(ol(list), id)?.let { Lists.find(list, "in", "o", it) }
-
-    /** Records the link of an own contact; a new link copies the received contact's address books. */
-    private fun setLink(list: JSONObject, id: String, owner: String?) {
-        val before = Json.str(ol(list), id)
-        if (owner == null) {
-            ol(list).remove(id)
-            return
-        }
-        ol(list).put(id, owner)
-        val entry = Lists.find(list, "in", "o", owner)
-        if (entry != null && owner != before) ob(list).put(id, Json.array(strings(entry.opt("b"))))
+    /** Notes the photo of a deleted own contact (list opd): it stays while the contact is in the trash (cleanPhotos). */
+    private fun notePhoto(list: JSONObject, id: String, ph: JSONObject?) {
+        val photo = Json.str(ph, "id") ?: return
+        val opd = list.optJSONArray("opd") ?: JSONArray().also { list.put("opd", it) }
+        if (Json.objects(opd).none { it.optString("o") == id }) opd.put(JSONObject().put("o", id).put("p", photo).put("t", Instant.now().toString()))
     }
 
-    fun effectiveOwnBooks(list: JSONObject, id: String): List<String> =
-        linkedEntry(list, id)?.let { strings(it.opt("b")) } ?: strings(ob(list).opt(id))
+    /**
+     * Upkeep: photos of deleted own contacts go once the contacts have left the trash for good (the 30 days are over, or
+     * gone from own/deleted), never one a live contact or the profile still points to. Photos of contacts deleted
+     * elsewhere (another device, a proxy key) are noted from the trash first (list opd: [{o: contact, p: photo, t}]). A
+     * restored contact's entry is dropped and its photo stays. As the web's own.cleanPhotos. Returns how many went.
+     */
+    fun cleanPhotos(c: Ctx): Int {
+        if (!Lists.canWrite(c)) return 0
+        val trash = c.v2("own/deleted")
+        val items = Json.objects(trash.optJSONArray("items"))
+        val inTrash = items.map { it.optString("id") }.toSet()
+        val all = rows(c)
+        val live = all.map { it.id }.toSet()
+        val used = all.mapNotNull { Json.str(it.contact.optJSONObject("ph"), "id") }.toMutableSet()
+        runCatching { Store.loadProfile(c).photo }.getOrNull()?.let { p -> Json.str(p, "id")?.let { used.add(it) } }
+        val list = Lists.load(c)
+        val opd = Json.objects(list.optJSONArray("opd"))
+        val noted = opd.map { it.optString("o") }.toSet()
+        val fresh = ArrayList<JSONObject>()
+        for (x in items) {
+            val id = x.optString("id")
+            val data = Json.str(x, "data") ?: continue
+            if (id in noted) continue
+            val ph = runCatching { cleanPhoto(open(c, id, data).opt("ph")) }.getOrNull() ?: continue
+            fresh.add(JSONObject().put("o", id).put("p", ph.getString("id")).put("t", x.opt("deletedAt") ?: Instant.now().toString()))
+        }
+        val more = trash.optBoolean("more")
+        val done = opd.filter { it.optString("o") in live || (!more && it.optString("o") !in inTrash) }
+        var deleted = 0
+        for (e in done) {
+            if (e.optString("o") in live || e.optString("p") in used) continue
+            Photos.deletePhoto(c, JSONObject().put("id", e.optString("p")))
+            deleted++
+        }
+        if (fresh.isNotEmpty() || done.isNotEmpty()) {
+            val drop = done.map { it.optString("o") }.toSet()
+            Lists.update(c) { l ->
+                val kept = Json.objects(l.optJSONArray("opd")).filter { it.optString("o") !in drop }
+                val have = kept.map { it.optString("o") }.toSet()
+                val next = kept + fresh.filter { it.optString("o") !in have }
+                if (next.isEmpty()) l.remove("opd") else l.put("opd", Json.array(next))
+            }
+        }
+        return deleted
+    }
+
+    private fun linkedEntry(list: JSONObject, id: String): JSONObject? = Json.str(ol(list), id)?.let { Lists.find(list, "in", "o", it) }
+
+    /** Records the link of an own contact (its address books are written into the contact, linkBooks). */
+    private fun setLink(list: JSONObject, id: String, owner: String?) {
+        if (owner == null) ol(list).remove(id) else ol(list).put(id, owner)
+    }
+
+    /** A new link takes the received contact's address books: those, or null if the link is not new. */
+    private fun linkBooks(list: JSONObject, id: String, owner: String?): List<String>? {
+        if (owner == null || Json.str(list.optJSONObject("ol"), id) == owner) return null
+        return Lists.find(list, "in", "o", owner)?.let { strings(it.opt("b")) }
+    }
+
+    /**
+     * The address books of an own contact ([contactBooks]). Without the contact, its b as last read here (rows, put)
+     * counts, so a caller that has only the id (the proxy's Syncer) reads both forms too.
+     */
+    fun effectiveOwnBooks(list: JSONObject, id: String, contact: JSONObject? = null): List<String> {
+        val known = contact ?: booksSeen[keyOf(list, id)]?.let { JSONObject().put("b", it) }
+        return contactBooks(list, id, known)
+    }
+
 
     private fun item(row: Row, list: JSONObject) = JSONObject().put("id", row.id).put("version", row.version).put("updated", row.updated ?: JSONObject.NULL)
-        .put("contact", row.contact).put("books", Json.array(effectiveOwnBooks(list, row.id)))
+        .put("contact", withoutBooks(row.contact)).put("books", Json.array(contactBooks(list, row.id, row.contact)))
 
-    private fun state(c: Ctx, list: JSONObject): JSONObject {
-        val own = ob(list)
-        val ownIds = own.keys().asSequence().toList()
+    private fun state(c: Ctx, list: JSONObject, all: List<Row>? = null): JSONObject {
+        val rowsNow = all ?: rows(c)
+        val own = rowsNow.associate { it.id to contactBooks(list, it.id, it.contact) }
         val books = Lists.arr(list, "ab").map { book ->
             val id = book.optString("id")
             var count = Lists.arr(list, "in").count { strings(it.opt("b")).contains(id) }
-            for (o in ownIds) if (linkedEntry(list, o) == null && strings(own.opt(o)).contains(id)) count++
+            for (row in rowsNow) if (linkedEntry(list, row.id) == null && own.getValue(row.id).contains(id)) count++
             JSONObject().put("id", id).put("name", book.opt("n")).put("auto", book.optBoolean("auto")).put("count", count)
         }
         val contacts = JSONObject()
         for (e in Lists.arr(list, "in")) contacts.put(e.optString("o"), Json.array(strings(e.opt("b"))))
         val ownOut = JSONObject()
-        for (o in ownIds) ownOut.put(o, Json.array(strings(own.opt(o))))
+        for ((o, b) in own) ownOut.put(o, Json.array(b))
         val tg = list.optJSONObject("tg") ?: JSONObject()
         val targets = Json.objects(c.t.post("/api/devices/list", JSONObject()).optJSONArray("devices")).map { d ->
             val t = tg.optJSONObject(d.optString("deviceId"))
@@ -263,6 +453,7 @@ object Own {
         }
     }
 
+    /** Deletes an address book; own contacts keep its id in b until they are written again (readers skip unknown books). */
     fun deleteBook(c: Ctx, body: JSONObject): JSONObject = change(c) { list ->
         val id = Json.str(body, "id")
         if (!Lists.remove(list, "ab", "id", body.opt("id"))) "book_not_found"
@@ -279,31 +470,86 @@ object Own {
         }
     }
 
+    /**
+     * Writes the address books booksOf(list, row) into these own contacts (b), compare-and-set: a contact changed
+     * meanwhile is read again and written again (at most 3 rounds). Returns {id: new version} of those written.
+     */
+    private fun writeBooks(c: Ctx, ids: Collection<String>, booksOf: (JSONObject, Row) -> List<String>): Map<String, Long> {
+        val done = LinkedHashMap<String, Long>()
+        var pending = ids.distinct()
+        var round = 0
+        while (round < 3 && pending.isNotEmpty()) {
+            val list = Lists.load(c)
+            val byId = rows(c).associateBy { it.id }
+            val again = ArrayList<String>()
+            for (id in pending) {
+                val row = byId[id] ?: continue
+                val w = put(c, id, withBooks(list, row.contact, booksOf(list, row)), row.version)
+                when {
+                    w.ok -> done[id] = w.version
+                    w.changed -> again.add(id)
+                    else -> throw refuse(409, "conflict")
+                }
+            }
+            pending = again
+            round++
+        }
+        if (pending.isNotEmpty()) throw refuse(409, "conflict")
+        return done
+    }
+
+    /**
+     * {owners?, own?, add, remove}: received contacts' books change in the list, own contacts' in the contacts (b). The
+     * state, with versions: {own contact id: its new version}.
+     */
     fun assignBooks(c: Ctx, body: JSONObject): JSONObject {
         val owners = strings(body.opt("owners")).toSet()
         val ownIds = strings(body.opt("own")).toSet()
         val add = strings(body.opt("add"))
         val remove = strings(body.opt("remove"))
         if (owners.isEmpty() && ownIds.isEmpty()) throw refuse(400, "invalid_request")
-        return change(c) { list ->
+        var versions: Map<String, Long> = emptyMap()
+        if (ownIds.isNotEmpty()) {
+            val valid = bookIds(Lists.load(c))
+            if (!(add + remove).all { it in valid }) throw refuse(404, "book_not_found")
+            versions = writeBooks(c, ownIds) { list, row -> contactBooks(list, row.id, row.contact).filter { it !in remove } + add }
+        }
+        val result = change(c) { list ->
             val valid = bookIds(list)
             if (!(add + remove).all { it in valid }) "book_not_found"
             else {
-                var found = 0
+                var found = versions.size
                 for (e in Lists.arr(list, "in")) {
                     if (e.optString("o") !in owners) continue
                     found++
                     e.put("b", Json.array((strings(e.opt("b")).filter { it !in remove } + add).distinct()))
                 }
-                val own = ob(list)
-                for (id in ownIds) {
-                    if (!own.has(id)) continue
-                    found++
-                    setOwnBooks(list, id, strings(own.opt(id)).filter { it !in remove } + add, false)
-                }
+                dropConverted(list, ownIds)
                 if (found == 0) "contact_not_found" else null
             }
         }
+        val v = JSONObject()
+        for ((id, version) in versions) v.put(id, version)
+        return result.put("versions", v)
+    }
+
+    /**
+     * Upkeep: own contacts whose address books are still only in the list get them written into the contact (b), at
+     * most [limit] per run (a slow phone does a few each time); then their ob entries go. Never while acting with view
+     * only. Returns how many.
+     */
+    fun convertBooks(c: Ctx, limit: Int = 20): Int {
+        if (!Lists.canWrite(c)) return 0
+        val list = Lists.load(c)
+        val all = rows(c)
+        val done = ArrayList<String>()
+        for (row in all.filter { needsConversion(it.contact) }.take(limit)) {
+            if (put(c, row.id, withBooks(list, row.contact, contactBooks(list, row.id, row.contact)), row.version).ok) done.add(row.id) // else: the next run
+        }
+        val carried = all.filter { carriesBooks(it.contact) }.map { it.id }.toSet() + done
+        val ob = list.optJSONObject("ob")
+        if (ob != null && ob.keys().asSequence().any { it in carried }) Lists.update(c, null) // drops their ob entries
+        return done.size
     }
 
     fun setTarget(c: Ctx, body: JSONObject): JSONObject {
@@ -355,9 +601,12 @@ object Own {
      * vCard may carry contact.photo (the image itself): it becomes the photo if the contact has none. photo: base64 of a new
      * image (stored, then the contact points to it), null to remove the photo; without it the contact's ph stays as
      * given. The replaced photo is deleted after the save; a new one is deleted again if the save fails (as the web).
+     * The address books go into the contact (b): books if given, else those it is in (a new one: the automatic ones); a
+     * b in the given contact counts for nothing.
      */
     fun saveOwn(c: Ctx, body: JSONObject): JSONObject {
         val contact = clean(body.opt("contact")) ?: throw refuse(400, "invalid_contact")
+        contact.remove("b")
         var stored: JSONObject? = null
         val photo = body.opt("photo")
         if (photo is String) {
@@ -379,54 +628,73 @@ object Own {
         }
     }
 
+    private fun conflict(c: Ctx, id: String): Nothing {
+        val list = Lists.load(c)
+        val latest = rows(c).firstOrNull { it.id == id }
+        val data = JSONObject().put("error", "conflict")
+        if (latest != null) data.put("current", item(latest, list))
+        throw monster.mycontact.android.api.ApiException(409, "conflict", data)
+    }
+
     private fun saveCleaned(c: Ctx, body: JSONObject, contact: JSONObject): JSONObject {
         var replaced: JSONObject? = null
         val books = requestedBooks(body)
         var id = Json.str(body, "id")?.takeIf { UUID_RE.matches(it) }?.lowercase()
         val version: Long
+        val written: JSONObject
         val link = Json.str(contact, "lk")
+        val list = Lists.load(c)
         if (id == null) {
             if (rows(c).size >= MAX_CONTACTS) throw refuse(409, "too_many")
             val newId = UUID.randomUUID().toString()
             id = newId
-            val r = c.v2("own/put", JSONObject().put("id", newId).put("data", seal(c, newId, contact)).put("version", 0))
-            if (r.optInt("rc", -1) != 0) throw refuse(409, "conflict")
-            version = r.optLong("version")
-            Lists.update(c) { list ->
-                setOwnBooks(list, newId, books ?: autoBooks(list), false)
-                setLink(list, newId, link)
-            }
+            written = withBooks(list, contact, linkBooks(list, newId, link) ?: books ?: autoBooks(list))
+            val w = put(c, newId, written, 0)
+            if (!w.ok) throw refuse(409, "conflict")
+            version = w.version
         } else {
             val known = id
             val current = rows(c).firstOrNull { it.id == known } ?: throw refuse(404, "contact_not_found")
+            written = withBooks(list, contact, linkBooks(list, known, link) ?: books ?: contactBooks(list, known, current.contact))
             val requested = (body.opt("version") as? Number)?.toLong() ?: -1
-            val r = c.v2("own/put", JSONObject().put("id", known).put("data", seal(c, known, contact)).put("version", requested))
-            if (r.optInt("rc", -1) != 0) {
-                val list = Lists.load(c)
-                val latest = rows(c).firstOrNull { it.id == known }
-                val data = JSONObject().put("error", "conflict")
-                if (latest != null) data.put("current", item(latest, list))
-                throw monster.mycontact.android.api.ApiException(409, "conflict", data)
-            }
-            version = r.optLong("version")
+            val w = put(c, known, written, requested)
+            if (!w.ok) conflict(c, known)
+            version = w.version
             replaced = current.contact.optJSONObject("ph")
-            Lists.update(c) { list ->
-                if (books != null) setOwnBooks(list, known, books, true)
-                setLink(list, known, link)
-            }
+        }
+        val savedId = id
+        // the link in the list; the ob entry of the earlier form goes; a change of books makes the phones sync again
+        val saved = Lists.update(c) { l ->
+            setLink(l, savedId, link)
+            dropConverted(l, listOf(savedId))
+            if (books != null) bump(l)
         }
         replaced?.let { if (it.optString("id") != contact.optJSONObject("ph")?.optString("id")) Photos.deletePhoto(c, it) }
-        return item(Row(id, version, Instant.now().toString(), contact), Lists.load(c))
+        return item(Row(savedId, version, Instant.now().toString(), written), saved)
     }
 
+    /**
+     * Deletes an own contact: {id, version?}. With the version it was shown with, a contact changed meanwhile is not
+     * deleted (409 conflict, with the current one); without, the current version is taken (read again if it changes in
+     * between). It stays restorable for 30 days (listDeleted, restoreOwn), with its photo: that goes when the contact
+     * has left the trash (cleanPhotos, in the upkeep).
+     */
     fun deleteOwn(c: Ctx, body: JSONObject): JSONObject {
         val id = (Json.str(body, "id") ?: "").lowercase()
-        val current = rows(c).firstOrNull { it.id == id } ?: throw refuse(404, "contact_not_found")
-        val r = c.v2("own/delete", JSONObject().put("id", id).put("version", current.version))
-        if (r.optInt("rc", -1) != 0) throw refuse(409, "conflict")
-        Lists.update(c) { list -> removeOwn(list, id) }
-        Photos.deletePhoto(c, current.contact.optJSONObject("ph"))
-        return JSONObject().put("ok", true)
+        val given = (body.opt("version") as? Number)?.toLong()
+        repeat(3) {
+            val current = rows(c).firstOrNull { it.id == id } ?: throw refuse(404, "contact_not_found")
+            val w = delete(c, id, given ?: current.version)
+            if (w.ok) {
+                Lists.update(c) { list ->
+                    removeOwn(list, id)
+                    notePhoto(list, id, current.contact.optJSONObject("ph"))
+                }
+                return JSONObject().put("ok", true)
+            }
+            if (!w.changed || given != null) conflict(c, id)
+        }
+        throw refuse(409, "conflict")
     }
 
     /**
@@ -438,6 +706,8 @@ object Own {
         if (contacts == null || contacts.length() > MAX_IMPORT) throw refuse(400, "invalid_request")
         if (contacts.length() > MAX_CONTACTS - rows(c).size) throw refuse(409, "too_many")
         val books = requestedBooks(body)
+        val list = Lists.load(c)
+        val chosen = books ?: autoBooks(list)
         val created = ArrayList<Pair<String, String?>>()
         var skipped = 0
         for (i in 0 until contacts.length()) {
@@ -446,27 +716,75 @@ object Own {
                 skipped++
                 continue
             }
+            contact.remove("b")
             if (!body.optBoolean("keepPhotos")) contact.remove("ph")
             if (!contact.has("ph") && !contact.has("lk")) {
                 runCatching { importedPhoto(c, (contacts.opt(i) as? JSONObject)?.opt("photo")) }.getOrNull()?.let { contact.put("ph", it) }
             }
             val id = UUID.randomUUID().toString()
-            val r = c.v2("own/put", JSONObject().put("id", id).put("data", seal(c, id, contact)).put("version", 0))
-            if (r.optInt("rc", -1) == 0) created.add(id to Json.str(contact, "lk"))
+            val link = Json.str(contact, "lk")
+            if (put(c, id, withBooks(list, contact, linkBooks(list, id, link) ?: chosen), 0).ok) created.add(id to link)
             else {
                 skipped++
                 Photos.deletePhoto(c, contact.optJSONObject("ph"))
             }
         }
-        if (created.isNotEmpty()) {
-            Lists.update(c) { list ->
-                val chosen = books ?: autoBooks(list)
-                for ((id, link) in created) {
-                    setOwnBooks(list, id, chosen, false)
-                    setLink(list, id, link)
-                }
-            }
+        if (created.any { it.second != null }) {
+            Lists.update(c) { l -> for ((id, link) in created) if (link != null) setLink(l, id, link) }
         }
         return JSONObject().put("created", created.size).put("skipped", skipped).put("ids", Json.array(created.map { it.first }))
+    }
+
+    // ------------------------------------------------------------------ deleted own contacts (30 days)
+
+    /**
+     * Own contacts deleted in the last 30 days (own/deleted): {items: [{id, version, deletedAt, deletedBy, by, contact}]},
+     * newest first. deletedBy: the proxy key that deleted it, or null (a device of the account); by: that key's label
+     * (null if it is gone or it was not a key); contact: null if it does not open.
+     */
+    fun listDeleted(c: Ctx, body: JSONObject = JSONObject()): JSONObject {
+        val r = c.v2("own/deleted")
+        val gone = Json.objects(r.optJSONArray("items"))
+        val labels = HashMap<String, String>()
+        if (gone.any { Json.str(it, "deletedBy") != null }) {
+            runCatching { c.v2("proxykeys/list") }.getOrNull()?.let { k ->
+                for (key in Json.objects(k.optJSONArray("keys"))) labels[key.optString("id")] = key.optString("label").ifEmpty { key.optString("id") }
+            }
+        }
+        val items = gone.map { x ->
+            val id = x.optString("id")
+            val contact = Json.str(x, "data")?.let { data -> runCatching { withoutBooks(open(c, id, data)) }.getOrNull() }
+            val by = Json.str(x, "deletedBy")
+            JSONObject().put("id", id).put("version", x.optLong("version")).put("deletedAt", x.opt("deletedAt") ?: JSONObject.NULL)
+                .put("deletedBy", by ?: JSONObject.NULL).put("by", by?.let { labels[it] } ?: JSONObject.NULL).put("contact", contact ?: JSONObject.NULL)
+        }.sortedByDescending { it.optString("deletedAt") }
+        return JSONObject().put("items", Json.array(items))
+    }
+
+    /**
+     * Restores a deleted own contact: {id}. Written again with the tombstone's version; it comes back in its address
+     * books (b; one of the earlier form in its ob entry if the list still has it, else the automatic books). A photo
+     * that is gone by now is left out.
+     */
+    fun restoreOwn(c: Ctx, body: JSONObject): JSONObject {
+        val id = (Json.str(body, "id") ?: "").lowercase()
+        val gone = Json.objects(c.v2("own/deleted").optJSONArray("items")).firstOrNull { it.optString("id") == id }
+        val data = gone?.let { Json.str(it, "data") } ?: throw refuse(404, "contact_not_found")
+        val contact = runCatching { clean(open(c, id, data)) }.getOrNull() ?: throw refuse(400, "invalid_contact")
+        contact.optJSONObject("ph")?.let { ph ->
+            val blobs = c.blobs
+            if (blobs != null && runCatching { Photos.image(ph, blobs) }.getOrNull() == null) contact.remove("ph")
+        }
+        val list = Lists.load(c)
+        val before = strings(list.optJSONObject("ob")?.opt(id))
+        val books = if (carriesBooks(contact)) strings(contact.opt("b")) else before.ifEmpty { autoBooks(list) }
+        val written = withBooks(list, contact, books)
+        val w = put(c, id, written, gone.optLong("version"))
+        if (!w.ok) throw refuse(409, "conflict")
+        val saved = Lists.update(c) { l ->
+            dropConverted(l, listOf(id))
+            bump(l) // phones that get only some address books sync it again
+        }
+        return item(Row(id, w.version, Instant.now().toString(), written), saved)
     }
 }

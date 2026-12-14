@@ -44,7 +44,8 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         out.append("input[type=password],input[type=text]{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace}.inline{display:inline-block;margin-right:.6rem}")
         out.append("</style></head><body><h1>monster-proxy ${h(Main.VERSION)}</h1>")
         out.append("<p>Your contacts of mycontact.monster, opened on this computer and served to your programs over CardDAV and LDAP. ")
-        out.append("Read-only: change contacts in the app or on the web.</p>")
+        out.append(if (proxy.company == null && proxy.scope == Account.OWN) "Your own contacts can be changed over CardDAV by the passwords you allow below; " +
+            "everything else is read-only.</p>" else "Read-only: change contacts in the app or on the web.</p>")
         if (message != null) out.append("<p class=\"ok\">${h(message)}</p>")
         if (st.error != null) out.append("<p class=\"err\">${h(st.error)}</p>")
         if (proxy.company == null) {
@@ -57,7 +58,7 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         val privateStart = out.length
         out.append("<h2>State</h2><table>")
         out.append("<tr><td>Server</td><td><code>${h(proxy.serverUrl)}</code></td></tr>")
-        out.append("<tr><td>Proxy key</td><td>${if (st.keyId != null) "<code>mcp_${h(st.keyId)}…</code>" else "none yet"}</td></tr>")
+        out.append("<tr><td>Proxy key</td><td>${if (st.keyId != null) "<code>mcp_${h(st.keyId)}…</code>" + scopeText(proxy.scope) else "none yet"}</td></tr>")
         out.append("<tr><td>Contacts</td><td>${if (st.at != null && v.snapshot != null) "as of ${h(time(st.at))} (${h(age(st.at))} old), ${v.snapshot.cards.size} cards" else "none"}" +
             "${if (st.syncing) " (syncing now)" else ""}</td></tr>")
         out.append("<tr><td>Live updates</td><td>${if (st.live) "connected" else "not connected (syncs every 5 minutes)"}</td></tr>")
@@ -66,7 +67,8 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         if (st.keyId != null) out.append(form("/sync", "", "Sync now", "inline"))
 
         out.append("<h2>${if (st.keyId == null) "Set up: paste your proxy key" else "Replace the proxy key"}</h2>")
-        out.append("<p>Make one in the app or on the web: Settings → Local proxies → New proxy key. It can read, never change, share or delete. ")
+        out.append("<p>Make one in the app or on the web: Settings → Local proxies → New proxy key. It reads; one made with \"may change own contacts\" " +
+            "also creates, changes and deletes your own contacts (never received contacts, your profile, sharing or phonebooks). ")
         out.append("It is kept in the state folder, readable by your user only.</p>")
         out.append(form("/key", "<input type=\"password\" name=\"key\" placeholder=\"mcp_…\" autocomplete=\"off\" required>", "Use this key"))
         if (st.keyId == null) out.append("<p>A company: paste a company API key (<code>mcm_…</code>, company portal → API keys) for company mode.</p>")
@@ -87,7 +89,8 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
             out.append(form("/books", boxes.toString(), "Save"))
         }
 
-        out.append("<h2>For your programs</h2><p>The local password only reads contacts (CardDAV, LDAP, desk phones on this computer); ")
+        out.append("<h2>For your programs</h2><p>The local password reads contacts (CardDAV, LDAP, desk phones on this computer) and, if you switch it on below, ")
+        out.append("changes your own contacts over CardDAV; ")
         out.append("it does not open this page, which takes the user <code>${State.ADMIN_USER}</code> and the admin password ")
         out.append("(<code>monster-proxy page</code> prints it).</p><table>")
         out.append("<tr><td>User</td><td><code>${State.USER}</code></td></tr>")
@@ -103,8 +106,9 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         lan?.let { out.append(it.programs()) }
         out.append("</table>")
         out.append(form("/password", "", "Make a new local password", "inline"))
+        if (company == null) out.append(writeSwitch(csrf, "local", "the local password", proxy.state.localWrite(), proxy.scope))
 
-        lan?.let { out.append(it.render(csrf, shown)) }
+        lan?.let { out.append(it.render(csrf, shown, writes = company == null, scope = proxy.scope)) }
 
         if (st.keyId != null) {
             out.append("<h2>Remove</h2><p>Forgets the proxy key and deletes the local copy of your contacts, the learnt keys, the chosen address books and the local password from this computer.</p>")
@@ -116,6 +120,19 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
 
     /** A form's action; returns the message to show. */
     fun act(path: String, form: Map<String, List<String>>): String = when (path) {
+        WRITE -> {
+            val on = form["on"]?.firstOrNull() == "1"
+            val target = form["target"]?.firstOrNull().orEmpty()
+            when {
+                proxy.company != null -> "Company mode never writes."
+                target == "local" -> {
+                    proxy.state.setLocalWrite(on)
+                    if (on) "The local password may now change your own contacts." else "The local password only reads now."
+                }
+                (net?.devices ?: Devices(proxy.state.dir)).setWrite(target, on) -> if (on) "The device may now change your own contacts." else "The device only reads now."
+                else -> "No such device."
+            }
+        }
         "/key" -> try {
             proxy.setKey(form["key"]?.firstOrNull().orEmpty())
             "The key works. Syncing now."
@@ -168,7 +185,29 @@ class StatusPage(private val proxy: Proxy, private val ldapPort: () -> Int?, pri
         }
 
         const val ADD_DEVICE = "/device"
-        val ACTIONS = setOf("/key", "/books", "/sync", "/password", "/forget", ADD_DEVICE) + LanPage.ACTIONS + CompanyPage.ACTIONS
+        /** The write switch of a password (target: "local" or a device's id; on: 1 or 0). */
+        const val WRITE = "/write"
+        val ACTIONS = setOf("/key", "/books", "/sync", "/password", "/forget", ADD_DEVICE, WRITE) + LanPage.ACTIONS + CompanyPage.ACTIONS
+
+        /** What the key may, after its id on the page. */
+        fun scopeText(scope: String?) = when (scope) {
+            Account.OWN -> " — may change own contacts"
+            Account.READ -> " — read only"
+            else -> ""
+        }
+
+        /**
+         * The write switch of one password ([target]: "local" or a device id) as a small form: its state and a button
+         * to turn it over. With a read-only key it says that the switch has no effect.
+         */
+        fun writeSwitch(csrf: String, target: String, who: String, on: Boolean, scope: String?): String {
+            val h = { v: String -> CardDav.x(v) }
+            val state = if (on) "<b>on</b>: ${h(who)} may create, change and delete your own contacts over CardDAV" else "off: ${h(who)} only reads"
+            val note = if (on && scope != Account.OWN) " <small>(the proxy key only reads, so nothing can be changed)</small>" else ""
+            return "<form method=\"post\" action=\"$WRITE\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"${h(csrf)}\">" +
+                "<input type=\"hidden\" name=\"target\" value=\"${h(target)}\"><input type=\"hidden\" name=\"on\" value=\"${if (on) "0" else "1"}\">" +
+                "Writing: $state$note <button>${if (on) "Switch writing off" else "Allow writing"}</button></form>"
+        }
     }
 }
 

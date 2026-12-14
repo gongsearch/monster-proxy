@@ -51,7 +51,8 @@ class LanPage(private val net: Network) {
         return out.toString()
     }
 
-    fun render(csrf: String, shown: String?): String {
+    /** [writes]: the device passwords' write switches are shown (private mode); [scope] the key's. */
+    fun render(csrf: String, shown: String?, writes: Boolean = false, scope: String? = null): String {
         val l = net.lan
         val out = StringBuilder()
         out.append("<h2>LAN</h2>")
@@ -133,6 +134,7 @@ class LanPage(private val net: Network) {
             for (d in list) {
                 out.append("<tr><td>${h(d.label)}</td><td><small>added ${h(time(d.created))}${d.lastUsed?.let { ", last used " + h(time(it)) } ?: ", not used yet"}</small></td><td>")
                 out.append(form(csrf, "/revoke", "<input type=\"hidden\" name=\"id\" value=\"${h(d.id)}\">", "Revoke", "inline")).append("</td></tr>")
+                if (writes) out.append("<tr><td></td><td colspan=\"2\">").append(StatusPage.writeSwitch(csrf, d.id, d.label, d.write, scope)).append("</td></tr>")
             }
             out.append("</table>")
         }
