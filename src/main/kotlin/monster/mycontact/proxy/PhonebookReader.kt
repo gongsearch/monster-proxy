@@ -162,7 +162,9 @@ object PhonebookReader {
                     byOwner.getValue(k).parts.add(p.id)
                     continue
                 }
-                val g = G(if (k.startsWith("r-")) k else p.id + ":" + k, Json.copy(e.optJSONObject("c") ?: JSONObject()), linkedSetOf(p.id))
+                // what members contribute is checked as received views are, tolerantly (security review 2026-12-15)
+                val contact = monster.mycontact.android.e2e.Contact.cleanPhonebookEntry(e.opt("c")) ?: continue
+                val g = G(if (k.startsWith("r-")) k else p.id + ":" + k, contact, linkedSetOf(p.id))
                 all.add(g)
                 if (k.startsWith("r-")) byOwner[k] = g
             }

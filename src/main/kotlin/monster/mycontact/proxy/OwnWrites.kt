@@ -87,7 +87,7 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
 
         val id0 = existing?.ownId
         val base = existing?.stored
-        val mine = fromVcard(base, incoming, id0)
+        val mine = fromVcard(base, incoming, id0, body)
         if (removePhoto) mine.remove("ph")
         val books = if (existing == null) listOf(bookId)
             else Own.contactBooks(list, id0!!, base).ifEmpty { listOf(bookId) }
@@ -161,6 +161,10 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
             if (uploaded != null && photoId != Json.str(uploaded, "id")) Photos.deletePhoto(c, uploaded)
             val headers = if (merged) emptyMap() else mapOf("ETag" to card.etag)
             Log.i(TAG, "Own contact ${if (existing == null) "created" else "changed"} by $by" + if (merged) " (merged with a change made elsewhere)" else "")
+            // a bank account changed through CardDAV: any device with write access can do it (A11), so it is said loudly
+            if (base != null && ibans(write) != ibans(base) && (ibans(write) - ibans(base)).isNotEmpty()) {
+                Log.w(TAG, "The bank account of an own contact was changed by $by through CardDAV: check it before paying")
+            }
             return CardDav.Response(if (existing == null) 201 else 204, headers = headers) to s.with(cards, photos, hrefs)
         } finally {
             if (!committed && uploaded != null) Photos.deletePhoto(c, uploaded)
@@ -236,7 +240,14 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
             "delete more in the app or on the web, or here tomorrow."
 
         /** What a vCard shows of an own contact: these fields come from the card, the rest stays as stored. */
-        private val FIELDS = listOf("n", "p", "m", "a", "w", "o", "e", "nk", "nt", "sm", "im", "ba", "pa")
+        /** Fields written as properties a plain CardDAV client may not know (X-…, KEY, IMPP, TZ, grouped URLs). */
+        private val EXTENDED = listOf("sm", "im", "ba", "pa", "pk", "lg", "bk", "tx", "rl", "wl", "sz", "rh")
+        private val EXTENSION_LINE = Regex("^(?:[A-Za-z0-9-]+\\.)?(?:X-(?!ABLABEL)|KEY[;:]|IMPP[;:]|TZ[;:]|RELATED[;:])", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+        private val FIELDS = listOf("n", "p", "m", "a", "w", "o", "e", "nk", "nt", "sm", "im", "ba", "pa", "pk", "lg", "bk", "tx", "rl", "wl", "sz", "rh")
+
+        /** The IBANs of a contact's bank accounts (A11). */
+        fun ibans(c: JSONObject): Set<String> = Json.objects(c.optJSONArray("ba")).mapNotNull { Json.str(it, "ib")?.uppercase(Locale.ROOT)?.filter { ch -> ch.isLetterOrDigit() } }
+            .filter { it.isNotEmpty() }.toSet()
 
         /** If-Match / If-None-Match: a list of ETags (weak ones compared as strong) or "*". */
         fun matches(header: String, etag: String): Boolean = header.split(',').map { it.trim().removePrefix("W/") }.any { it == "*" || it == etag }
@@ -247,9 +258,15 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
          * proxy made up) and keeping stored ones the proxy never served (not one safe line); the link, the address
          * books and the photo stay as stored.
          */
-        fun fromVcard(stored: JSONObject?, incoming: JSONObject, id: String?): JSONObject {
+        fun fromVcard(stored: JSONObject?, incoming: JSONObject, id: String?, body: String? = null): JSONObject {
             val out = stored?.let { Json.copy(it) } ?: JSONObject()
-            for (f in FIELDS) if (incoming.has(f)) out.put(f, incoming.get(f)) else out.remove(f)
+            // a client that drops what it does not know (no extension property left in the card at all) does not delete
+            // the stored bank accounts, keys, sizes … with an edit of the name (security review 2026-12-14 A12)
+            val drops = body != null && EXTENDED.none { incoming.has(it) } && !EXTENSION_LINE.containsMatchIn(body)
+            for (f in FIELDS) {
+                if (drops && f in EXTENDED) continue
+                if (incoming.has(f)) out.put(f, incoming.get(f)) else out.remove(f)
+            }
             val made = id?.let { "UID:mycontact-o-$it" }
             val raw = ArrayList<String>()
             for (line in Json.strings(incoming.optJSONArray("raw"))) {

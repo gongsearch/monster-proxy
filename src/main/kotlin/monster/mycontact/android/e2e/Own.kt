@@ -38,8 +38,17 @@ object Own {
         "im" to linkedMapOf("t" to 32, "l" to 64, "h" to 100),
         "ba" to linkedMapOf("t" to 32, "l" to 64, "ib" to 34, "bi" to 11, "ho" to 100, "bn" to 100),
         "pa" to linkedMapOf("t" to 32, "l" to 64, "v" to 200),
+        // public keys (docs/pgp-keys-draft.md): ky, the armor or PEM, keeps its line breaks; checked as in a profile
+        PublicKeys.LIST to linkedMapOf("t" to 32, "l" to 64, "fp" to 64, "u" to 200),
+        // docs/profile-more-draft.md: languages, booking links, business identifiers, relations, wishlist links, sizes
+        "lg" to linkedMapOf("c" to 35, "lv" to 16),
+        "bk" to linkedMapOf("l" to 64, "u" to 200),
+        "tx" to linkedMapOf("t" to 32, "l" to 64, "v" to 64, "co" to 2),
+        "rl" to linkedMapOf("t" to 32, "l" to 64, "nm" to 100),
+        "wl" to linkedMapOf("l" to 64, "u" to 200),
+        "sz" to linkedMapOf("t" to 32, "l" to 64, "v" to 32, "sy" to 16),
     )
-    private val NAME = linkedMapOf("g" to 100, "f" to 100, "m" to 100, "p" to 50, "s" to 50, "c" to 100, "pg" to 100, "pf" to 100)
+    private val NAME = linkedMapOf("g" to 100, "f" to 100, "m" to 100, "p" to 50, "s" to 50, "c" to 100, "pg" to 100, "pf" to 100, "pr" to 32)
     private const val MAX_DATES = 10
     private val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
     private val PHOTO_KEY = Regex("^[A-Za-z0-9+/]{43}=$") // base64 of a 32-byte key
@@ -79,6 +88,17 @@ object Own {
         return true
     }
 
+    /** An own contact's reachability ({tz?, d?}), or null. */
+    private fun cleanReachability(raw: Any?): JSONObject? {
+        if (raw !is JSONObject) return null
+        val out = JSONObject()
+        if (Contact.validTimeZone(raw.opt("tz"))) out.put("tz", raw.get("tz"))
+        val h = (raw.opt("d") as? JSONArray)?.let { Contact.cleanHours(JSONObject().put("d", it)) }
+        val days = h?.optJSONArray("d")
+        if (h != null && days != null && (0 until days.length()).any { ((days.opt(it) as? JSONArray)?.length() ?: 0) > 0 } && Contact.validHours(h)) out.put("d", days)
+        return if (out.length() > 0) out else null
+    }
+
     /** The contact with only what is allowed, or null if it is invalid (too long, no name, a wrong birthday, over 64 KiB). */
     fun clean(contact: Any?): JSONObject? {
         if (contact !is JSONObject) return null
@@ -86,10 +106,12 @@ object Own {
         val n = JSONObject()
         result.put("n", n)
         if (!copy(contact.optJSONObject("n") ?: JSONObject(), n, NAME)) return null
+        contact.optJSONObject("n")?.opt("ad")?.let { if (it in Contact.ADDRESS_FORMS) n.put("ad", it) }
         for (key in listOf("nk", "nt")) {
             val value = text(contact.opt(key), if (key == "nt") 4000 else 100, key == "nt") ?: return null
             if (value.isNotEmpty()) result.put(key, value)
         }
+        var preferred = false
         for ((list, fields) in LISTS) {
             val entries = contact.opt(list) as? JSONArray ?: continue
             if (entries.length() > MAX_ENTRIES) return null
@@ -98,10 +120,25 @@ object Own {
                 val entry = entries.opt(i) as? JSONObject ?: return null
                 val e = JSONObject()
                 if (!copy(entry, e, fields)) return null
+                if (list == PublicKeys.LIST) {
+                    val ky = text(entry.opt("ky"), PublicKeys.MAX_ARMOR, true) ?: return null
+                    if (ky.isNotEmpty()) e.put("ky", ky)
+                    // a key that does not check (or a private one) is left out, the contact stays
+                    if (out.length() >= PublicKeys.MAX || PublicKeys.problem(e) != null) continue
+                    PublicKeys.checkKey(e)
+                    out.put(e)
+                    continue
+                }
                 if (e.has("ge") && !Geo.valid(e.optString("ge"))) e.remove("ge") // a position that is not one: left out
                 val size = e.length()
                 val empty = size == 0 || (size <= 2 && e.has("t") && (size == 1 || e.has("l")))
-                if (!empty) out.put(e)
+                if (empty) continue
+                // the preferred channel (docs/profile-more-draft.md §1): one entry of p, m, im
+                if (list in Contact.PREFERRABLE && entry.opt("pf") == true && !preferred) {
+                    e.put("pf", true)
+                    preferred = true
+                }
+                out.put(e)
             }
             if (list == "e") {
                 val dates = Json.objects(out)
@@ -110,12 +147,15 @@ object Own {
             }
             if (out.length() > 0) result.put(list, out)
         }
+        // reachability as read from a vCard (TZ, X-REACHABLE): a time zone and hours, each left out when not valid
+        cleanReachability(contact.opt("rh"))?.let { result.put("rh", it) }
         (contact.opt("raw") as? JSONArray)?.let { raw ->
             if (raw.length() > 200) return null
             val out = JSONArray()
             for (i in 0 until raw.length()) {
                 val value = text(raw.opt(i), 2000, false) ?: return null
-                if (value.isNotEmpty()) out.put(value)
+                // never a private key, not even as a line of the card (security review 2026-12-14 A4)
+                if (value.isNotEmpty() && !PublicKeys.holdsPrivateKey(value)) out.put(value)
             }
             if (out.length() > 0) result.put("raw", out)
         }

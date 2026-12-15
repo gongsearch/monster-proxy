@@ -14,19 +14,55 @@ import java.time.ZoneOffset
  * the same as the web, so the JavaScript semantics (UTF-16 slicing, JS trim and \s, TextDecoder labels) are kept.
  */
 object Vcard {
-    private fun esc(v: Any?): String = (if (v == null || v == JSONObject.NULL) "" else v.toString())
+    /**
+     * Without control characters (C0 but \n, DEL, C1, U+2028/2029): what others share can never end a line or a card in
+     * a vCard (security review 2026-12-14 A2). CR LF and CR count as \n.
+     */
+    fun controlFree(v: String): String {
+        val text = v.replace("\r\n", "\n").replace('\r', '\n')
+        val out = StringBuilder(text.length)
+        for (ch in text) if (ch == '\n' || (ch.code >= 0x20 && ch.code !in 0x7f..0x9f && ch != '\u2028' && ch != '\u2029' && !isBidi(ch))) out.append(ch)
+        return out.toString()
+    }
+
+    private fun esc(v: Any?): String = controlFree(if (v == null || v == JSONObject.NULL) "" else v.toString())
         .replace("\\", "\\\\").replace("\n", "\\n").replace(Regex("([,;])"), "\\\\$1")
 
-    /** Folds at 75 characters. */
-    private fun fold(line: String): String {
-        val out = ArrayList<String>()
-        var rest = line
-        while (rest.length > 75) {
-            out.add(rest.substring(0, 75))
-            rest = " " + rest.substring(75)
+    /** A kept line of an imported card: one line, no control characters, and not one that starts or ends a card. */
+    fun safeRawLine(line: String): Boolean {
+        if (line.isEmpty() || line.length > MAX_RAW_LINE || controlFree(line) != line || line.indexOf('\n') >= 0) return false
+        // a property line: name (with item group) then ; or : (K6)
+        val name = RAW_PROPERTY.find(line)?.groupValues?.get(1)?.uppercase(java.util.Locale.ROOT) ?: return false
+        return name !in setOf("BEGIN", "END", "VERSION", "PRODID")
+    }
+
+    private val RAW_PROPERTY = Regex("^(?:[A-Za-z0-9-]+\\.)?([A-Za-z0-9-]+)[;:]")
+
+    /** Bidi controls (K6): never written into a card. */
+    private fun isBidi(ch: Char) = ch == '\u061c' || ch == '\u200e' || ch == '\u200f' || ch in '\u202a'..'\u202e' || ch in '\u2066'..'\u2069'
+
+    /** Folds at 75 octets, never inside a character (UTF-8 sequence or surrogate pair). */
+    fun fold(line: String): String {
+        val out = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < line.length) {
+            val cp = line.codePointAt(i)
+            val size = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes + size > 75) {
+                out.append("\r\n ")
+                bytes = 1
+            }
+            out.appendCodePoint(cp)
+            bytes += size
+            i += Character.charCount(cp)
         }
-        out.add(rest)
-        return out.joinToString("\r\n")
+        return out.toString()
     }
 
     private val PHONE_TYPES = mapOf("Mobile" to "CELL", "Mobile work" to "CELL,WORK", "Fax" to "FAX", "Fax work" to "FAX,WORK", "Work" to "WORK,VOICE",
@@ -40,9 +76,12 @@ object Vcard {
     /** A date property's parameters and value as BDAY is written: VALUE=date, or Apple's year 1604 for "no year". */
     private fun dateValue(d: String): String = if (d.startsWith("--")) ";X-APPLE-OMIT-YEAR=1604:1604-${d.substring(2)}" else ";VALUE=date:$d"
 
-    /** A parameter value: in double quotes when it holds ; : or , (double quotes cannot be in it). */
+    /** A date as written: yyyy-mm-dd or --mm-dd only (received data), else nothing. */
+    private val DATE_VALUE = Regex("^(?:\\d{4}|-)-\\d{2}-\\d{2}$")
+
+    /** A parameter value: one line without control characters, in double quotes when it holds ; : or , (never a quote). */
     private fun param(value: String): String {
-        val v = value.replace("\"", "")
+        val v = controlFree(value).replace("\n", " ").replace("\"", "")
         return if (v.any { it == ';' || it == ':' || it == ',' }) "\"$v\"" else v
     }
 
@@ -59,7 +98,7 @@ object Vcard {
                 "Matrix" -> "matrix"
                 else -> "x-apple"
             }
-            lines.add("IMPP;X-SERVICE-TYPE=${param(if (str(m, "t") == "Custom") str(m, "l") else str(m, "t"))}:$scheme:${esc(str(m, "h"))}")
+            lines.add("IMPP;X-SERVICE-TYPE=${param(if (str(m, "t") == "Custom") str(m, "l") else str(m, "t"))}${if (m.optBoolean("pf")) ";TYPE=pref" else ""}:$scheme:${esc(str(m, "h"))}")
         }
         var bank = 0
         for (b in Json.objects(c.optJSONArray("ba"))) {
@@ -82,16 +121,124 @@ object Vcard {
         }
     }
 
+    private val COUNTRY = Regex("^[A-Z]{2}$")
+    private val KEY_LINK = Regex("^https://[^\\s\"<>]+$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Public keys (docs/pgp-keys-draft.md §4) in the item group keyN (N from 1): KEY with exactly the one key shown, in
+     * its normal form, under its computed fingerprint (K1, K10; 3.0 ENCODING=b, 4.0 a data: URI), else with its link,
+     * and X-PGP-FINGERPRINT. An entry whose key does not read or does not match its fingerprint is left out; a
+     * certificate entry without key or link too. The web's keyLines.
+     */
+    fun keyLines(entries: List<JSONObject>, v4: Boolean = false): List<String> {
+        val lines = ArrayList<String>()
+        var n = 0
+        for (e in entries) {
+            if (Json.blank(e.opt("fp"))) continue
+            var key: PublicKeys.Exportable? = null
+            if (!Json.blank(e.opt("ky"))) key = PublicKeys.exportableKey(e) ?: continue
+            val fp = key?.fp ?: PublicKeys.normalizeFp(Json.str(e, "fp"))
+            if (!PublicKeys.validFp(fp)) continue
+            val u = e.opt("u") as? String
+            val link = if (key == null && u != null && KEY_LINK.matches(u) && controlFree(u) == u) esc(u) else null
+            val smime = e.opt("t") == PublicKeys.SMIME
+            if (key == null && link == null && smime) continue
+            val g = "key${++n}."
+            val bin = key?.let { if (smime) PublicKeys.certBytes(it.ky) else PublicKeys.keyBytes(it.ky) }
+            if (bin != null) {
+                val b64 = B64.enc(bin)
+                lines.add(if (v4) "${g}KEY:data:" + (if (smime) "application/pkix-cert" else "application/pgp-keys") + ";base64,$b64"
+                    else "${g}KEY;TYPE=" + (if (smime) "X509" else "PGP") + ";ENCODING=b:$b64")
+            } else if (link != null) lines.add(if (v4) "${g}KEY;MEDIATYPE=application/pgp-keys:$link" else "${g}KEY;VALUE=uri;TYPE=PGP:$link")
+            lines.add("${g}X-PGP-FINGERPRINT:$fp")
+        }
+        return lines
+    }
+
+    private fun writeKeys(c: JSONObject, lines: MutableList<String>) {
+        lines.addAll(keyLines(Json.objects(c.optJSONArray(PublicKeys.LIST))))
+    }
+
+    /** The value of a per-group list (nn, ad) for a vCard of the whole profile: its first entry's. */
+    private fun firstValue(c: JSONObject, list: String): String = str(c.optJSONArray(list)?.optJSONObject(0), "v")
+
+    // relations (docs/profile-more-draft.md §3): Apple's labels (X-ABRELATEDNAMES) and vCard 4.0's RELATED types
+    private val RELATION_NAMES = mapOf("partner" to "Partner", "spouse" to "Partner", "husband" to "Partner", "wife" to "Partner",
+        "domestic partner" to "Partner", "sweetheart" to "Partner", "child" to "Child", "son" to "Child", "daughter" to "Child", "parent" to "Parent",
+        "mother" to "Parent", "father" to "Parent", "sibling" to "Sibling", "brother" to "Sibling", "sister" to "Sibling", "relative" to "Relative",
+        "kin" to "Relative", "friend" to "Friend")
+    private val RELATION_LABELS = mapOf("Partner" to "_\$!<Partner>!\$_", "Child" to "_\$!<Child>!\$_", "Parent" to "_\$!<Parent>!\$_",
+        "Sibling" to "_\$!<Sibling>!\$_", "Friend" to "_\$!<Friend>!\$_", "Relative" to "Relative")
+    private val RELATED_TYPES = mapOf("Partner" to "spouse", "Child" to "child", "Parent" to "parent", "Sibling" to "sibling", "Relative" to "kin", "Friend" to "friend")
+    private val TAX_PROPS = mapOf("VAT" to "X-VAT-ID", "TaxNumber" to "X-TAX-NUMBER", "Register" to "X-REGISTER", "Custom" to "X-BUSINESS-ID")
+    private val SIZE_NAMES: Map<String, String> = Contact.SIZE_TYPES.filter { it != "Custom" }.associateBy { it.lowercase() }
+    private val WISHLIST = Regex("^wishlist(?::[$JS_SPACE]*($JS_DOT*))?\\z", RegexOption.IGNORE_CASE)
+
+    /**
+     * Reachability, languages, booking links, business identifiers, relations, wishlist links, sizes
+     * (docs/profile-more-draft.md §3, §7). The away notice is not written (it is temporary); nor is the note of the hours.
+     */
+    private fun writeMore(c: JSONObject, lines: MutableList<String>) {
+        val rh = c.optJSONObject("rh")
+        if (str(rh, "tz").isNotEmpty()) lines.add("TZ;VALUE=text:" + esc(str(rh, "tz")))
+        val hours = Contact.hoursText(rh?.optJSONArray("d"))
+        if (hours.isNotEmpty()) lines.add("X-REACHABLE:" + esc(hours))
+        for (x in Json.objects(c.optJSONArray("lg"))) {
+            if (str(x, "c").isNotEmpty()) lines.add("X-LANG" + (if (str(x, "lv") in Contact.LANGUAGE_LEVELS) ";X-LEVEL=" + str(x, "lv") else "") + ":" + esc(str(x, "c")))
+        }
+        var book = 0
+        for (b in Json.objects(c.optJSONArray("bk"))) {
+            if (str(b, "u").isEmpty()) continue
+            book++
+            lines.add("book$book.X-CALURI:" + esc(str(b, "u")))
+            if (str(b, "l").isNotEmpty()) lines.add("book$book.X-ABLabel:" + esc(str(b, "l")))
+        }
+        var tax = 0
+        for (x in Json.objects(c.optJSONArray("tx"))) {
+            val prop = TAX_PROPS[str(x, "t")]
+            if (str(x, "v").isEmpty() || prop == null) continue
+            tax++
+            lines.add("tax$tax.$prop" + (if (str(x, "t") == "TaxNumber" && COUNTRY.matches(str(x, "co"))) ";X-COUNTRY=" + str(x, "co") else "") + ":" + esc(str(x, "v")))
+            if (str(x, "l").isNotEmpty() && (str(x, "t") == "Register" || str(x, "t") == "Custom")) lines.add("tax$tax.X-ABLabel:" + esc(str(x, "l")))
+        }
+        var rel = 0
+        for (r in Json.objects(c.optJSONArray("rl"))) {
+            if (str(r, "nm").isEmpty()) continue
+            rel++
+            lines.add("rel$rel.X-ABRELATEDNAMES:" + esc(str(r, "nm")))
+            lines.add("rel$rel.X-ABLabel:" + esc(if (str(r, "t") == "Custom") str(r, "l") else RELATION_LABELS[str(r, "t")] ?: str(r, "t")))
+        }
+        var wish = 0
+        for (w in Json.objects(c.optJSONArray("wl"))) {
+            if (str(w, "u").isEmpty()) continue
+            wish++
+            lines.add("wish$wish.URL:" + esc(str(w, "u")))
+            lines.add("wish$wish.X-ABLabel:" + esc(if (str(w, "l").isNotEmpty()) "Wishlist: " + str(w, "l") else "Wishlist"))
+        }
+        for (x in Json.objects(c.optJSONArray("sz"))) {
+            if (str(x, "v").isEmpty()) continue
+            lines.add("X-SIZE;TYPE=" + param(if (str(x, "t") == "Custom") str(x, "l") else str(x, "t").lowercase()) +
+                (if (str(x, "sy").isNotEmpty()) ";X-SYSTEM=" + param(str(x, "sy")) else "") + ":" + esc(str(x, "v")))
+        }
+    }
+
+    /** RELATED lines (vCard 4.0) of relations, for programs that write 4.0 (docs/profile-more-draft.md §3). */
+    fun relatedLines(entries: JSONArray?): List<String> =
+        Json.objects(entries).filter { str(it, "nm").isNotEmpty() }.map { "RELATED;TYPE=${RELATED_TYPES[str(it, "t")] ?: "kin"};VALUE=text:${esc(str(it, "nm"))}" }
+
     fun toVcard(c: JSONObject): String {
         val lines = mutableListOf("BEGIN:VCARD", "VERSION:3.0")
         val n = c.optJSONObject("n") ?: JSONObject()
         val company = if (str(n, "c").isNotEmpty()) listOf(str(n, "c"), str(n, "lf")).filter { it.isNotEmpty() }.joinToString(" ") else ""
-        // the nickname: own contacts keep it in nk, a profile (and what others share) in n.nn
-        val nickname = str(c, "nk").ifEmpty { str(n, "nn") }
+        // the nickname: own contacts keep it in nk, what others share in n.nn, the profile in its list nn (§1a)
+        val nickname = str(c, "nk").ifEmpty { str(n, "nn") }.ifEmpty { firstValue(c, "nn") }
+        val form = str(n, "ad").ifEmpty { firstValue(c, "ad") }
         val fn = company.ifEmpty { listOf("p", "g", "m", "f", "s").map { str(n, it) }.filter { it.isNotEmpty() }.joinToString(" ") }.ifEmpty { nickname }
         lines.add("FN:" + esc(fn))
         lines.add("N:" + listOf("f", "g", "m", "p", "s").joinToString(";") { esc(str(n, it)) })
         if (nickname.isNotEmpty()) lines.add("NICKNAME:" + esc(nickname))
+        if (str(n, "pr").isNotEmpty()) lines.add("X-PRONOUNS:" + esc(str(n, "pr")))
+        if (form in Contact.ADDRESS_FORMS) lines.add("X-FORM-OF-ADDRESS:$form")
         if (str(n, "pg").isNotEmpty()) lines.add("X-PHONETIC-FIRST-NAME:" + esc(str(n, "pg")))
         if (str(n, "pf").isNotEmpty()) lines.add("X-PHONETIC-LAST-NAME:" + esc(str(n, "pf")))
         val org = Json.objects(c.optJSONArray("o")).firstOrNull()
@@ -100,23 +247,25 @@ object Vcard {
         }
         if (str(org, "ti").isNotEmpty()) lines.add("TITLE:" + esc(str(org, "ti")))
         var item = 0
-        fun custom(prop: String, value: String, label: String) {
+        fun custom(prop: String, value: String, label: String, pref: Boolean = false) {
             item++
-            lines.add("item$item.$prop:$value")
+            lines.add("item$item.$prop${if (pref) ";TYPE=pref" else ""}:$value")
             lines.add("item$item.X-ABLabel:" + esc(label))
         }
+        // the preferred channel (pf): TYPE=pref; invoice addresses and mail: TYPE=x-invoice (docs/profile-more-draft.md §3)
+        fun pref(e: JSONObject) = if (e.optBoolean("pf")) ",pref" else ""
         for (p in Json.objects(c.optJSONArray("p"))) {
-            if (str(p, "t") == "Custom") custom("TEL", esc(str(p, "n")), str(p, "l"))
-            else lines.add("TEL;TYPE=${PHONE_TYPES[str(p, "t")] ?: "VOICE"}:${esc(str(p, "n"))}")
+            if (str(p, "t") == "Custom") custom("TEL", esc(str(p, "n")), str(p, "l"), p.optBoolean("pf"))
+            else lines.add("TEL;TYPE=${PHONE_TYPES[str(p, "t")] ?: "VOICE"}${pref(p)}:${esc(str(p, "n"))}")
         }
         for (m in Json.objects(c.optJSONArray("m"))) {
-            if (str(m, "t") == "Custom") custom("EMAIL", esc(str(m, "a")), str(m, "l"))
-            else lines.add("EMAIL;TYPE=INTERNET,${if (str(m, "t") == "Work") "WORK" else "HOME"}:${esc(str(m, "a"))}")
+            if (str(m, "t") == "Custom") custom("EMAIL", esc(str(m, "a")), str(m, "l"), m.optBoolean("pf"))
+            else lines.add("EMAIL;TYPE=INTERNET,${when (str(m, "t")) { "Work" -> "WORK"; "Invoice" -> "x-invoice"; else -> "HOME" }}${pref(m)}:${esc(str(m, "a"))}")
         }
         for (a in Json.objects(c.optJSONArray("a"))) {
             val value = listOf(str(a, "po"), "", str(a, "s"), str(a, "c"), str(a, "r"), str(a, "pc"), str(a, "co")).joinToString(";") { esc(it) }
             if (str(a, "t") == "Custom") custom("ADR", value, str(a, "l"))
-            else lines.add("ADR;TYPE=${if (str(a, "t") == "Home") "HOME" else "WORK"}:$value")
+            else lines.add("ADR;TYPE=${when (str(a, "t")) { "Home" -> "HOME"; "Invoice" -> "x-invoice"; else -> "WORK" }}:$value")
         }
         // vCard 3.0 has one position per card: the first address that has one (after the addresses, as the web writes it)
         Json.objects(c.optJSONArray("a")).firstNotNullOfOrNull { Geo.parse(it.optString("ge")) }?.let { lines.add("GEO:${jsNumber(it.first)};${jsNumber(it.second)}") }
@@ -125,16 +274,18 @@ object Vcard {
             else lines.add("URL${if (str(w, "t") == "Work") ";TYPE=WORK" else ""}:${esc(str(w, "u"))}")
         }
         writeNewer(c, lines)
+        writeMore(c, lines)
+        writeKeys(c, lines)
         for (cp in Json.objects(c.optJSONArray("cp"))) {
             val label = listOf(str(cp, "l").ifEmpty { str(cp, "t") }, str(cp, "nm")).filter { it.isNotEmpty() }.joinToString(" – ")
             if (str(cp, "p").isNotEmpty()) custom("TEL", esc(str(cp, "p")), label)
             if (str(cp, "m").isNotEmpty()) custom("EMAIL", esc(str(cp, "m")), label)
         }
-        Json.objects(c.optJSONArray("e")).firstOrNull { str(it, "t") == "Birthday" }?.let { b -> lines.add("BDAY" + dateValue(str(b, "d"))) }
+        Json.objects(c.optJSONArray("e")).firstOrNull { str(it, "t") == "Birthday" && DATE_VALUE.matches(str(it, "d")) }?.let { b -> lines.add("BDAY" + dateValue(str(b, "d"))) }
         var date = 0
         for (e in Json.objects(c.optJSONArray("e"))) {
             val d = str(e, "d")
-            if (d.isEmpty()) continue
+            if (!DATE_VALUE.matches(d)) continue
             if (str(e, "t") == "Anniversary") lines.add("X-ANNIVERSARY" + dateValue(d))
             else if (str(e, "t") == "Custom") {
                 date++
@@ -142,8 +293,10 @@ object Vcard {
                 lines.add("date$date.X-ABLabel:" + esc(str(e, "l")))
             }
         }
-        if (str(c, "nt").isNotEmpty()) lines.add("NOTE:" + esc(str(c, "nt")))
-        for (raw in Json.strings(c.optJSONArray("raw"))) lines.add(raw)
+        // about me (n.ab) and an own contact's note
+        val note = listOf(str(n, "ab"), str(c, "nt")).filter { it.isNotEmpty() }.joinToString("\n\n")
+        if (note.isNotEmpty()) lines.add("NOTE:" + esc(note))
+        for (raw in Json.strings(c.optJSONArray("raw"))) if (safeRawLine(raw)) lines.add(raw)
         lines.add("END:VCARD")
         return lines.joinToString("\r\n") { fold(it) } + "\r\n"
     }
@@ -254,7 +407,7 @@ object Vcard {
     private fun decode(bytes: ByteArray, charset: String?): String {
         val label = if (charset.isNullOrEmpty()) "utf-8" else asciiLower(charset.trim { it == ' ' || it == '\t' || it == '\n' || it == '\u000C' || it == '\r' })
         val name = ENCODINGS[label] ?: "UTF-8"
-        val text = if (name == "UTF-8") utf8(bytes) else Charset.forName(name).newDecoder().onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.REPLACE)
+        val text = if (name == "UTF-8") Utf8.decode(bytes) else Charset.forName(name).newDecoder().onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.REPLACE)
             .decode(ByteBuffer.wrap(bytes)).toString()
         if (name.startsWith("windows-125")) {
             // a browser's windows-125x has the C1 controls where Java's has holes (single bytes: text[i] is bytes[i])
@@ -262,70 +415,6 @@ object Vcard {
         }
         // TextDecoder drops a byte order mark of its encoding
         return if ((name == "UTF-8" || name == "UTF-16LE" || name == "UTF-16BE") && text.startsWith("﻿")) text.substring(1) else text
-    }
-
-    /**
-     * UTF-8 as the WHATWG Encoding decoder (TextDecoder) reads it: each maximal invalid subpart becomes one U+FFFD.
-     * Java's decoder differs there (e.g. an encoded surrogate ED A0 80 is one U+FFFD in Java, three in a browser).
-     */
-    private fun utf8(bytes: ByteArray): String {
-        val out = StringBuilder(bytes.size)
-        var needed = 0
-        var seen = 0
-        var cp = 0
-        var lower = 0x80
-        var upper = 0xBF
-        var i = 0
-        while (i < bytes.size) {
-            val b = bytes[i].toInt() and 0xff
-            if (needed == 0) {
-                when (b) {
-                    in 0x00..0x7F -> out.append(b.toChar())
-                    in 0xC2..0xDF -> {
-                        needed = 1
-                        cp = b and 0x1F
-                    }
-                    in 0xE0..0xEF -> {
-                        if (b == 0xE0) lower = 0xA0
-                        if (b == 0xED) upper = 0x9F
-                        needed = 2
-                        cp = b and 0xF
-                    }
-                    in 0xF0..0xF4 -> {
-                        if (b == 0xF0) lower = 0x90
-                        if (b == 0xF4) upper = 0x8F
-                        needed = 3
-                        cp = b and 0x7
-                    }
-                    else -> out.append('\uFFFD')
-                }
-                i++
-                continue
-            }
-            if (b !in lower..upper) {
-                // the byte is read again as the start of the next sequence
-                needed = 0
-                seen = 0
-                cp = 0
-                lower = 0x80
-                upper = 0xBF
-                out.append('\uFFFD')
-                continue
-            }
-            lower = 0x80
-            upper = 0xBF
-            cp = (cp shl 6) or (b and 0x3F)
-            seen++
-            i++
-            if (seen == needed) {
-                out.appendCodePoint(cp)
-                needed = 0
-                seen = 0
-                cp = 0
-            }
-        }
-        if (needed != 0) out.append('\uFFFD')
-        return out.toString()
     }
 
     /** Splits at unescaped separators and unescapes (\n, \, \; \:). */
@@ -417,6 +506,7 @@ object Vcard {
 
     private fun placeType(types: List<String>, label: String?): JSONObject = when {
         label != null -> type("Custom", cut(label, MAX_LABEL))
+        "X-INVOICE" in types -> type("Invoice")
         "WORK" in types -> type("Work")
         else -> type("Home")
     }
@@ -541,6 +631,52 @@ object Vcard {
         return if (v.isNotEmpty()) type("Custom", v) else null
     }
 
+    private val KEY_DATA = Regex("^data:([^;,]*)((?:;[^;,]*)*),", RegexOption.IGNORE_CASE)
+    private val CERT_TYPES = setOf("application/pkix-cert", "application/x-x509-ca-cert", "application/x-x509-user-cert")
+
+    /**
+     * A KEY property (docs/pgp-keys-draft.md §4) as a key entry {t, ky} or {t, u} (not checked yet), or null: vCard 3.0
+     * TYPE=PGP / X509 with ENCODING=b, 4.0 data: URIs, an armored key or PEM inline (Apple, Thunderbird), a link.
+     */
+    private fun keyOf(l: Line): JSONObject? {
+        if (l.value.length > MAX_KEY_VALUE) return null
+        val value = jsTrim(unescape(l.value))
+        val types = l.types + (l.params["MEDIATYPE"] ?: emptyList()).map { it.uppercase() }
+        val x509 = types.any { it == "X509" || it == "X-509" || it.uppercase() in CERT_TYPES.map { t -> t.uppercase() } }
+        fun bytes(b64: String): ByteArray? = try {
+            PublicKeys.fromB64(b64.replace(SPACES, ""))
+        } catch (_: PublicKeys.KeyException) {
+            null
+        }
+        fun entry(cert: Boolean, b: ByteArray?): JSONObject? = b?.takeIf { it.isNotEmpty() }?.let {
+            if (cert) JSONObject().put("t", PublicKeys.SMIME).put("ky", PublicKeys.pem(it))
+            else JSONObject().put("t", PublicKeys.OPENPGP).put("ky", PublicKeys.armor(it, true))
+        }
+        if (value.contains("-----BEGIN PGP PUBLIC KEY BLOCK-----") || value.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----")) {
+            return JSONObject().put("t", PublicKeys.OPENPGP).put("ky", value)
+        }
+        if (value.contains("-----BEGIN CERTIFICATE-----")) return JSONObject().put("t", PublicKeys.SMIME).put("ky", value)
+        KEY_DATA.find(value)?.let { m ->
+            if (!asciiLower(m.groupValues[2]).split(';').contains("base64")) return null
+            val type = asciiLower(m.groupValues[1])
+            return entry(type in CERT_TYPES || (type.isEmpty() && x509), bytes(value.substring(m.value.length)))
+        }
+        if ((l.params["ENCODING"] ?: emptyList()).any { asciiLower(it) == "b" || asciiLower(it) == "base64" }) return entry(x509, bytes(value))
+        if (!x509 && (startsWithAscii(value, "https://") || startsWithAscii(value, "http://"))) return JSONObject().put("t", PublicKeys.OPENPGP).put("u", value)
+        return null
+    }
+
+    /** A relation's type from a label or a RELATED type: a known one, else Custom with the name as label. */
+    private fun relationOf(name: String, nm: String): JSONObject {
+        val v = cut(name, MAX_LABEL)
+        val t = RELATION_NAMES[v.lowercase()]
+        return when {
+            t != null -> type(t).put("nm", nm)
+            v.isNotEmpty() -> type("Custom", v).put("nm", nm)
+            else -> type("Relative").put("nm", nm)
+        }
+    }
+
     private val APPLE_LABEL = Regex("_\\\$!<($JS_DOT*)>!\\\$_")
 
     /** One vCard (its unfolded lines) as a contact; null if it has nothing to show it by. */
@@ -555,6 +691,15 @@ object Vcard {
         val sm = ArrayList<JSONObject>()
         val im = ArrayList<JSONObject>()
         val pa = ArrayList<JSONObject>()
+        // docs/profile-more-draft.md §3: languages, booking links, business identifiers, relations, wishlists, sizes
+        val lg = ArrayList<JSONObject>()
+        val bk = ArrayList<JSONObject>()
+        val tx = ArrayList<JSONObject>()
+        val rl = ArrayList<JSONObject>()
+        val wl = ArrayList<JSONObject>()
+        val sz = ArrayList<JSONObject>()
+        val rh = JSONObject()
+        var preferred = false // one entry is the preferred channel: the first marked pref
         val banks = LinkedHashMap<String, Pair<String, JSONObject>>() // item group → (group, bank account)
         fun bank(group: String): JSONObject {
             val key = group.ifEmpty { "#" + banks.size } // without a group, each line is its own account
@@ -563,6 +708,8 @@ object Vcard {
         val raw = ArrayList<String>()
         var nk: String? = null
         var nt: String? = null
+        val keys = LinkedHashMap<String, Pair<JSONObject, MutableList<String>>>() // item group → (key entry, its lines)
+        fun key(group: String): Pair<JSONObject, MutableList<String>> = keys.getOrPut(group.ifEmpty { "#" + keys.size }) { JSONObject() to ArrayList() }
         val labels = HashMap<String, String>()
         val parsed = lines.mapNotNull { parseLine(it) }
         for (l in parsed) {
@@ -571,10 +718,77 @@ object Vcard {
         var fn = ""
         var geo: String? = null
         var photo: JSONObject? = null
+        /** The first TEL, EMAIL or IMPP marked preferred (TYPE=pref, 4.0 PREF=1) gets pf. */
+        fun pref(l: Line, entry: JSONObject): JSONObject {
+            if (!preferred && ("PREF" in l.types || l.params["PREF"].orEmpty().any { jsTrim(it) == "1" })) {
+                preferred = true
+                entry.put("pf", true)
+            }
+            return entry
+        }
+        fun keepRaw(l: Line) {
+            if (l.line.length <= MAX_RAW_LINE && raw.size < MAX_RAW) raw.add(l.line)
+        }
         for (l in parsed) {
             // an empty label counts as none, as on the web
             val label = (if (l.group.isNotEmpty()) labels[l.group] else null)?.takeIf { it.isNotEmpty() }
             when (l.name) {
+                "X-PRONOUNS", "PRONOUNS" -> n.put("pr", cut(unescape(l.value), Contact.MAX_PRONOUNS))
+                "X-FORM-OF-ADDRESS" -> {
+                    val v = jsTrim(unescape(l.value)).lowercase()
+                    if (v in Contact.ADDRESS_FORMS) n.put("ad", v) else keepRaw(l)
+                }
+                "TZ" -> {
+                    val tz = jsTrim(unescape(l.value))
+                    if (Contact.validTimeZone(tz)) rh.put("tz", tz) else keepRaw(l) // a UTC offset: kept as it was
+                }
+                "X-REACHABLE" -> {
+                    val d = Contact.parseHoursText(unescape(l.value))
+                    if (d != null) rh.put("d", d) else keepRaw(l)
+                }
+                "X-LANG", "LANG" -> {
+                    val code = Contact.normalizeLanguage(unescape(l.value))
+                    val lv = (l.params["X-LEVEL"]?.firstOrNull() ?: "").lowercase()
+                    if (code != null && lg.size < Contact.MAX_LANGUAGES) lg.add(JSONObject().put("c", code).also { if (lv in Contact.LANGUAGE_LEVELS) it.put("lv", lv) })
+                    else keepRaw(l)
+                }
+                "X-CALURI", "CALURI" -> {
+                    val u = cut(unescape(l.value), 200)
+                    if (startsWithAscii(u, "https://") && bk.size < Contact.MAX_BOOKING) bk.add(JSONObject().put("u", u).also { if (label != null) it.put("l", cut(label, MAX_LABEL)) })
+                    else keepRaw(l)
+                }
+                "X-VAT-ID", "X-TAX-NUMBER", "X-REGISTER", "X-BUSINESS-ID" -> {
+                    val v = cut(unescape(l.value), 64)
+                    if (v.isNotEmpty() && tx.size < Contact.MAX_TAX) {
+                        val t = mapOf("X-VAT-ID" to "VAT", "X-TAX-NUMBER" to "TaxNumber", "X-REGISTER" to "Register", "X-BUSINESS-ID" to "Custom").getValue(l.name)
+                        val e = type(t).put("v", v)
+                        val co = (l.params["X-COUNTRY"]?.firstOrNull() ?: "").uppercase()
+                        if (t == "TaxNumber" && Regex("^[A-Z]{2}$").matches(co)) e.put("co", co)
+                        if (label != null && t != "VAT" && t != "TaxNumber") e.put("l", cut(label, MAX_LABEL))
+                        tx.add(e)
+                    }
+                }
+                "X-ABRELATEDNAMES" -> {
+                    val nm = cut(unescape(l.value), 100)
+                    if (nm.isNotEmpty() && rl.size < Contact.MAX_RELATIONS) rl.add(relationOf(label ?: "", nm))
+                }
+                "RELATED" -> {
+                    val nm = cut(unescape(l.value), 100)
+                    val text = l.params["VALUE"].orEmpty().any { it.lowercase() == "text" }
+                    if (nm.isNotEmpty() && text && rl.size < Contact.MAX_RELATIONS) {
+                        rl.add(relationOf(l.types.map { it.lowercase() }.firstOrNull { it in RELATION_NAMES } ?: l.params["TYPE"]?.firstOrNull() ?: "", nm))
+                    } else keepRaw(l)
+                }
+                "X-SIZE" -> {
+                    val v = cut(unescape(l.value), 32)
+                    if (v.isNotEmpty() && sz.size < Contact.MAX_SIZES) {
+                        val t = l.params["TYPE"]?.firstOrNull() ?: ""
+                        val e = SIZE_NAMES[t.lowercase()]?.let { type(it).put("v", v) } ?: type("Custom", cut(t, MAX_LABEL)).put("v", v)
+                        val sy = cut(l.params["X-SYSTEM"]?.firstOrNull(), 16)
+                        if (sy.isNotEmpty()) e.put("sy", sy)
+                        sz.add(e)
+                    }
+                }
                 "N" -> {
                     val parts = split(l.value, ';')
                     n.put("f", cut(parts.getOrNull(0), MAX_NAME)).put("g", cut(parts.getOrNull(1), MAX_NAME)).put("m", cut(parts.getOrNull(2), MAX_NAME))
@@ -588,7 +802,7 @@ object Vcard {
                     val u = cut(unescape(l.value), 200)
                     if (u.isNotEmpty()) sm.add(namedType(SOCIAL_NAMES, l.params["TYPE"]?.firstOrNull() ?: "").put("u", u))
                 }
-                "IMPP" -> messengerOf(l)?.let { im.add(it) }
+                "IMPP" -> messengerOf(l)?.let { im.add(pref(l, it)) }
                 "X-IBAN" -> bank(l.group).put("ib", cut(Contact.normalizeIban(unescape(l.value)), 34))
                 "X-BIC" -> bank(l.group).put("bi", cut(Contact.normalizeBic(unescape(l.value)), 11))
                 "X-ACCOUNT-HOLDER" -> bank(l.group).put("ho", cut(unescape(l.value), 100))
@@ -615,12 +829,12 @@ object Vcard {
                 "TEL" -> {
                     val v = unescape(l.value)
                     val number = cut(if (startsWithAscii(v, "tel:")) v.substring(4) else v, MAX_PHONE)
-                    if (number.isNotEmpty()) p.add(phoneType(l.types, label).put("n", number))
+                    if (number.isNotEmpty()) p.add(pref(l, phoneType(l.types, label).put("n", number)))
                 }
                 "EMAIL" -> {
                     val v = unescape(l.value)
                     val address = cut(if (startsWithAscii(v, "mailto:")) v.substring(7) else v, MAX_MAIL)
-                    if (address.isNotEmpty()) m.add(placeType(l.types, label).put("a", address))
+                    if (address.isNotEmpty()) m.add(pref(l, placeType(l.types, label).put("a", address)))
                 }
                 "ADR" -> {
                     val parts = split(l.value, ';')
@@ -632,8 +846,11 @@ object Vcard {
                 }
                 "URL" -> {
                     val u = cut(unescape(l.value), MAX_URL)
+                    val wish = label?.let { WISHLIST.matchEntire(jsTrim(it)) }
                     val pay = if (u.isNotEmpty()) paymentOf(u, label) else null
-                    if (pay != null) pa.add(pay)
+                    if (u.isNotEmpty() && wish != null && wl.size < Contact.MAX_WISHLIST) {
+                        wl.add(JSONObject().put("u", cut(u, 200)).also { if (wish.groupValues[1].isNotEmpty()) it.put("l", cut(wish.groupValues[1], MAX_LABEL)) })
+                    } else if (pay != null) pa.add(pay)
                     else if (u.isNotEmpty()) w.add((if (label != null) type("Custom", cut(label, MAX_LABEL)) else type(if ("WORK" in l.types) "Work" else "Homepage")).put("u", u))
                 }
                 "BDAY" -> {
@@ -641,6 +858,12 @@ object Vcard {
                     if (d != null && e.none { it.optString("t") == "Birthday" } && e.size < MAX_DATES) e.add(0, type("Birthday").put("d", d))
                     else if (l.line.length <= MAX_RAW_LINE) raw.add(l.line)
                 }
+                "KEY" -> {
+                    val k = keyOf(l)
+                    // a KEY that is not read as a key is dropped, not kept as a line (it may be a private key: A4)
+                    if (k != null) key(l.group).let { (e, from) -> for (f in k.keys()) e.put(f, k.get(f)); from.add(l.line) }
+                }
+                "X-PGP-FINGERPRINT" -> key(l.group).let { (e, from) -> e.put("fp", jsTrim(unescape(l.value))); from.add(l.line) }
                 "NOTE" -> nt = cut(unescape(l.value), MAX_NOTE)
                 // the first embedded one (the import stores it as the contact's photo); links and others are dropped
                 "PHOTO" -> if (photo == null) photo = photoOf(l)
@@ -660,6 +883,32 @@ object Vcard {
             for (k in account.keys()) t.put(k, account.get(k))
             ba.add(t)
         }
+        // keys: checked as the profile checks them (fingerprint computed, armor normalised); what does not check stays as it was
+        val pk = ArrayList<JSONObject>()
+        for ((e, from) in keys.values) {
+            if (!e.has("t")) e.put("t", PublicKeys.OPENPGP)
+            val problem = if (pk.size >= PublicKeys.MAX) PublicKeys.INVALID else try {
+                PublicKeys.checkKey(e)
+                null
+            } catch (x: PublicKeys.KeyException) {
+                x.reason
+            }
+            // a fingerprint line that does not match its key: the fingerprint alone is kept (§9)
+            if (problem == PublicKeys.MISMATCH && e.opt("t") == PublicKeys.OPENPGP && PublicKeys.validFp(PublicKeys.normalizeFp(Json.str(e, "fp")))) {
+                e.remove("ky")
+                if (PublicKeys.problem(e) == null) {
+                    PublicKeys.checkKey(e)
+                    pk.add(e)
+                    continue
+                }
+            }
+            if (problem == null) pk.add(e)
+            // a private key (PEM, OpenPGP secret, PKCS#12, PKCS#8 …) is never kept, not even as a line of the card
+            else if (problem != PublicKeys.PRIVATE && problem != PublicKeys.P12) {
+                for (line in from) if (line.length <= MAX_RAW_LINE && raw.size < MAX_RAW) raw.add(line)
+            }
+        }
+        raw.removeAll { PublicKeys.holdsPrivateKey(it) }
         geo?.let { if (a.isNotEmpty()) a[0].put("ge", it) else raw.add("GEO:" + it.replaceFirst(",", ";")) }
         val named = n.optString("g").isNotEmpty() || n.optString("f").isNotEmpty()
         if (!named && o.isNotEmpty() && o[0].optString("c").isNotEmpty()) {
@@ -668,7 +917,9 @@ object Vcard {
         } else if (!named && fn.isNotEmpty()) n.put("g", fn)
         for (key in n.keys().asSequence().toList()) if (n.getString(key).isEmpty()) n.remove(key)
         val c = JSONObject().put("n", n)
-        for ((key, list) in listOf("p" to p, "m" to m, "a" to a, "w" to w, "o" to o, "sm" to sm, "im" to im, "ba" to ba, "pa" to pa)) if (list.isNotEmpty()) c.put(key, JSONArray(list.take(MAX_ENTRIES)))
+        for ((key, list) in listOf("p" to p, "m" to m, "a" to a, "w" to w, "o" to o, "sm" to sm, "im" to im, "ba" to ba, "pa" to pa, PublicKeys.LIST to pk)) if (list.isNotEmpty()) c.put(key, JSONArray(list.take(MAX_ENTRIES)))
+        for ((key, list) in listOf("lg" to lg, "bk" to bk, "tx" to tx, "rl" to rl, "wl" to wl, "sz" to sz)) if (list.isNotEmpty()) c.put(key, JSONArray(list))
+        if (rh.length() > 0) c.put("rh", rh)
         if (e.isNotEmpty()) c.put("e", JSONArray(e))
         if (raw.isNotEmpty()) c.put("raw", JSONArray(raw))
         nk?.let { c.put("nk", it) }
@@ -692,7 +943,18 @@ object Vcard {
     }
 
     /** Contacts from the text of a .vcf file (skipped = cards without a name, phone or mail). */
+    /** An import file: at most 16 MiB of text, 10,000 cards (the most own contacts), 2,000 lines a card (K23). */
+    const val MAX_IMPORT_CHARS = 16 * 1024 * 1024
+    private const val MAX_IMPORT_CARDS = 10000
+    private const val MAX_CARD_LINES = 2000
+    /** A KEY value longer than this is not decoded (the key and certificate readers take far less, K23). */
+    private const val MAX_KEY_VALUE = 65536
+
+    /** Thrown for a file over MAX_IMPORT_CHARS. */
+    class TooLarge : IllegalArgumentException("too large")
+
     fun parseVcards(text: String): Parsed {
+        if (text.length > MAX_IMPORT_CHARS) throw TooLarge()
         val contacts = ArrayList<JSONObject>()
         var skipped = 0
         var card: MutableList<String>? = null
@@ -701,11 +963,12 @@ object Vcard {
             if (trimmed == "begin:vcard") card = ArrayList()
             else if (trimmed == "end:vcard") {
                 card?.let {
-                    val c = toContact(it)
+                    // at most MAX_IMPORT_CARDS cards and MAX_CARD_LINES lines each are read (K23); the rest count as skipped
+                    val c = if (contacts.size < MAX_IMPORT_CARDS && it.size <= MAX_CARD_LINES) toContact(it) else null
                     if (c != null) contacts.add(c) else skipped++
                 }
                 card = null
-            } else card?.add(line)
+            } else card?.let { if (it.size <= MAX_CARD_LINES) it.add(line) }
         }
         return Parsed(contacts, skipped)
     }

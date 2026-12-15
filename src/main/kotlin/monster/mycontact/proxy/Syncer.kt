@@ -194,7 +194,7 @@ object Syncer {
 
     /** Lists the vCard does not need (the profile's group visibility, ids). */
     private fun cleanOwn(c: JSONObject): JSONObject {
-        for (list in listOf("p", "m", "a", "w", "o", "e", "sm", "im", "ba", "pa")) {
+        for (list in listOf("p", "m", "a", "w", "o", "e", "sm", "im", "ba", "pa", "pk", "lg", "bk", "tx", "rl", "wl", "sz")) {
             val a = c.optJSONArray(list) ?: continue
             for (e in Json.objects(a)) e.remove("g")
         }

@@ -254,4 +254,23 @@ class OwnWritesTest {
         assertEquals(listOf("X-NEW:2", "BEGIN:VCARD"), Json.strings(out.getJSONArray("raw")))
         assertTrue(OwnWrites.matches("W/\"a\", \"b\"", "\"b\"") && OwnWrites.matches("*", "\"z\"") && !OwnWrites.matches("\"a\"", "\"b\""))
     }
+
+    /** A12: a client that drops unknown properties does not delete the stored bank accounts, keys and sizes. */
+    @Test
+    fun droppedExtensionsStay() {
+        val stored = Fixtures.contact("A", "B", "1").put("ba", org.json.JSONArray().put(org.json.JSONObject().put("t", "Home").put("ib", "DE89370400440532013000")))
+            .put("sz", org.json.JSONArray().put(org.json.JSONObject().put("t", "Shoes").put("v", "42")))
+        val plain = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:C D\r\nN:D;C;;;\r\nEND:VCARD\r\n"
+        val kept = OwnWrites.fromVcard(stored, Fixtures.contact("C", "D"), "id1", plain)
+        assertEquals("C", kept.getJSONObject("n").getString("g"))
+        assertEquals(1, kept.getJSONArray("ba").length())
+        assertEquals(1, kept.getJSONArray("sz").length())
+        // a client that keeps them: what it removed is gone
+        val keeping = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:C D\r\nX-SIZE;TYPE=shoes:42\r\nEND:VCARD\r\n"
+        val incoming = Fixtures.contact("C", "D").put("sz", org.json.JSONArray().put(org.json.JSONObject().put("t", "Shoes").put("v", "42")))
+        val gone = OwnWrites.fromVcard(stored, incoming, "id1", keeping)
+        assertFalse(gone.has("ba"))
+        assertEquals(1, gone.getJSONArray("sz").length())
+        assertEquals(setOf("DE89370400440532013000"), OwnWrites.ibans(stored))
+    }
 }

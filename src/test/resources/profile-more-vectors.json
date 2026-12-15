@@ -1,0 +1,6199 @@
+{
+ "_": "Addressing, business and family fields (docs/profile-more-draft.md). G1–G3 are group ids. clean: cleanProfile, validate, then (groups given) upgradeProfile(p, groups), normalize(p, today); \"out\" is the result with empty lists left out, the name object always present; \"refused\": validate refuses. view: renderView(profile, group, no photo, no scope, no aliases, today) as canonical JSON. reach: reachability(rh, now, readerTz) = {now: reachable (null: no hours), time: the owner's local HH:MM, day: their weekday 0 = Monday, otherZone: their UTC offset differs from the reader's} or null; note says what the case is. hours: hoursText(d), the X-REACHABLE value; hoursRead: parseHoursText(text) (null: not of that form). away: awayActive(aw, today). vat: normalised (upper case, spaces, dots, hyphens out), checked (the server's Verification.vatParts), vies = [country (GR → EL), number]. languages: normalizeLanguage (null: refused). timeZones: validTimeZone. simple (added): perGroup = perGroupAddressing(profile): more than one nn or ad entry → every level, Simple too, shows the per-group editor and the save keeps the values (docs/levels-draft.md §1); else Simple shows one value; saved = what a save from Simple stores: the profile unchanged (changed 2026-12-15, security review K5: a level never widens who sees a value; joinAllGroups is gone). created (when newGroup is given) = joinNewGroup(profile, groups, newGroup): a group created on Simple joins the single nn / ad entry only when that entry is seen by every one of groups (the account's other ordinary groups); per-group values and entries some ordinary group does not see stay as they are; the caller passes only ordinary groups (newGroupKind team / public / request: not called, created = profile). plain: plainGroups(records) = the ids of the groups that are not the team's (t), no public page (pub), no company request group (br). vcard: each line (unfolded) appears in the vCard 3.0 written for the profile (values escaped as before, so ; and , in the hours and the note are \\; and \\\\,); \"absent\": no line starts with these. read: parseVcards(vcard) → the own contact fields listed in out (own contact format: nickname in nk, the note in nt, lines not read in raw).",
+ "constants": {
+  "G1": "11111111-1111-4111-8111-111111111111",
+  "G2": "22222222-2222-4222-8222-222222222222",
+  "G3": "33333333-3333-4333-8333-333333333333"
+ },
+ "clean": [
+  {
+   "name": "private profile with every new field",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "pr": " she/her ",
+     "ab": " Gardener <b>and</b> beekeeper.\r\n\r\n\r\n  Ask me about   bees!  "
+    },
+    "nn": [
+     {
+      "id": "n1",
+      "v": " Annie ",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "t": "x",
+      "l": "y"
+     },
+     {
+      "id": "n2",
+      "v": "Anni",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ]
+     },
+     {
+      "id": "n3",
+      "v": " "
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "d2",
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "p": [
+     {
+      "id": "p1",
+      "t": "Mobile",
+      "n": "+49 171 9999999",
+      "pf": true,
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "p2",
+      "t": "Home",
+      "n": "+49 30 1234567",
+      "pf": "yes"
+     }
+    ],
+    "m": [
+     {
+      "id": "m1",
+      "t": "Invoice",
+      "a": "invoices@anna.example",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "a": [
+     {
+      "id": "a1",
+      "t": "Invoice",
+      "s": "Hauptstr. 1",
+      "pc": "50667",
+      "c": "Köln",
+      "co": "Germany",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "im": [
+     {
+      "id": "i1",
+      "t": "Signal",
+      "h": "+49 171 9999999",
+      "pf": false
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "tz": "Europe/Berlin",
+     "x": " Not on <i>holidays</i> ",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "not-a-group"
+     ]
+    },
+    "aw": {
+     "x": " On parental leave ",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    },
+    "lg": [
+     {
+      "id": "l1",
+      "c": "de",
+      "lv": "native",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "l2",
+      "c": "EN_us",
+      "lv": "fluent",
+      "t": "x"
+     },
+     {
+      "id": "l3",
+      "c": "zh-hant-tw",
+      "lv": "basic"
+     },
+     {
+      "id": "l4",
+      "c": ""
+     }
+    ],
+    "bk": [
+     {
+      "id": "b1",
+      "u": "cal.example/anna",
+      "l": "30 minutes",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "id": "t1",
+      "t": "VAT",
+      "v": "de 123.456-789",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "t2",
+      "t": "TaxNumber",
+      "v": "12/345/67890",
+      "co": "de"
+     },
+     {
+      "id": "t3",
+      "t": "Register",
+      "v": "HRB 12345",
+      "l": "Amtsgericht Köln",
+      "co": "DE"
+     },
+     {
+      "id": "t4",
+      "t": "Custom",
+      "l": "EORI",
+      "v": "DE1234567890123"
+     },
+     {
+      "id": "t5",
+      "t": "VAT",
+      "v": " "
+     }
+    ],
+    "rl": [
+     {
+      "id": "r1",
+      "t": "Partner",
+      "nm": "Max Muster",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "r2",
+      "t": "Custom",
+      "l": "Godchild",
+      "nm": "Lena"
+     },
+     {
+      "id": "r3",
+      "t": "Child",
+      "nm": ""
+     }
+    ],
+    "wl": [
+     {
+      "id": "w1",
+      "u": "https://wish.example/anna",
+      "l": "Books",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "sz": [
+     {
+      "id": "z1",
+      "t": "Shoes",
+      "v": "39",
+      "sy": "EU",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "z2",
+      "t": "Custom",
+      "l": "Gloves",
+      "v": "7"
+     },
+     {
+      "id": "z3",
+      "t": "Ring",
+      "v": ""
+     }
+    ],
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-02-29",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "gy": [
+       "11111111-1111-4111-8111-111111111111",
+       "33333333-3333-4333-8333-333333333333",
+       "x"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ab": "Gardener and beekeeper.\n\nAsk me about bees!"
+    },
+    "a": [
+     {
+      "t": "Invoice",
+      "id": "a1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "co": "Germany",
+      "pc": "50667"
+     }
+    ],
+    "p": [
+     {
+      "t": "Mobile",
+      "id": "p1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "n": "+49 171 9999999",
+      "pf": true
+     },
+     {
+      "t": "Home",
+      "id": "p2",
+      "n": "+49 30 1234567"
+     }
+    ],
+    "m": [
+     {
+      "t": "Invoice",
+      "id": "m1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "a": "invoices@anna.example"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "1980-02-29",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "id": "i1",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Anni"
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ],
+    "lg": [
+     {
+      "id": "l1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "id": "l2",
+      "c": "en-US",
+      "lv": "fluent"
+     },
+     {
+      "id": "l3",
+      "c": "zh-Hant-TW",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "l": "30 minutes",
+      "id": "b1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "u": "https://cal.example/anna"
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "id": "t1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "id": "t2",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "l": "Amtsgericht Köln",
+      "t": "Register",
+      "id": "t3",
+      "v": "HRB 12345"
+     },
+     {
+      "l": "EORI",
+      "t": "Custom",
+      "id": "t4",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "id": "r1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "nm": "Max Muster"
+     },
+     {
+      "l": "Godchild",
+      "t": "Custom",
+      "id": "r2",
+      "nm": "Lena"
+     }
+    ],
+    "wl": [
+     {
+      "l": "Books",
+      "id": "w1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://wish.example/anna"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Shoes",
+      "id": "z1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "39",
+      "sy": "EU"
+     },
+     {
+      "l": "Gloves",
+      "t": "Custom",
+      "id": "z2",
+      "v": "7"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "Not on holidays",
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "On parental leave",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    }
+   }
+  },
+  {
+   "name": "nickname of the name object becomes the list for all groups (§1a)",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "nn": "Annie"
+    }
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "form of address of the name object becomes the list too",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "ad": "informal"
+    }
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111"
+   ],
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "with the list there, the name object’s nickname goes",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "nn": "Old"
+    },
+    "nn": [
+     {
+      "id": "n1",
+      "v": "New",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "New"
+     }
+    ]
+   }
+  },
+  {
+   "name": "business drops form of address, pronouns, nickname lists, relations, wishlists, sizes; keeps the rest",
+   "in": {
+    "k": "business",
+    "n": {
+     "c": "Muster GmbH",
+     "pr": "they",
+     "ad": "formal",
+     "ab": "We make bees happy."
+    },
+    "nn": [
+     {
+      "v": "Musti",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "formal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "Closed for inventory",
+     "until": "2026-12-20",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "native",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://book.example/muster",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "DE123456789",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ],
+    "rl": [
+     {
+      "t": "Friend",
+      "nm": "Somebody"
+     }
+    ],
+    "wl": [
+     {
+      "u": "https://wish.example/x"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Clothing",
+      "v": "M"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "c": "Muster GmbH",
+     "ab": "We make bees happy."
+    },
+    "lg": [
+     {
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     }
+    ],
+    "bk": [
+     {
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://book.example/muster"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "DE123456789"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "Closed for inventory",
+     "until": "2026-12-20",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "k": "business"
+   }
+  },
+  {
+   "name": "an away notice whose last day is past is removed at the save",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "2026-12-13",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    }
+   }
+  },
+  {
+   "name": "an away notice ending today stays",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "2026-12-14",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "2026-12-14",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   }
+  },
+  {
+   "name": "an away notice without a last day stays",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away for a while",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away for a while",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   }
+  },
+  {
+   "name": "an away notice without text is dropped",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": " ",
+     "c": "Ben",
+     "until": "2027-01-01",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    }
+   }
+  },
+  {
+   "name": "empty reachability is dropped",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "d": [
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      []
+     ],
+     "tz": "",
+     "x": "",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    }
+   }
+  },
+  {
+   "name": "reachability with a time zone only",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "America/New_York",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "d": [],
+     "tz": "America/New_York",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   }
+  },
+  {
+   "name": "reachability in UTC, until midnight",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "UTC",
+     "d": [
+      [
+       {
+        "f": "20:00",
+        "t": "24:00"
+       }
+      ]
+     ],
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "20:00",
+        "t": "24:00"
+       }
+      ]
+     ],
+     "tz": "UTC",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   }
+  },
+  {
+   "name": "year visible to: cleaned to a subset of g, [] kept (nobody sees the year)",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-05-01",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "gy": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "id": "e2",
+      "t": "Anniversary",
+      "d": "2010-06-12",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "gy": "all"
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "d": "1980-05-01",
+      "gy": []
+     },
+     {
+      "t": "Anniversary",
+      "id": "e2",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "2010-06-12"
+     },
+     {
+      "l": "Name day",
+      "t": "Custom",
+      "id": "e3",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "d": "--07-26",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "preferred: one entry in the whole profile",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "m": [
+     {
+      "t": "Home",
+      "a": "anna@example.org",
+      "pf": true
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "@anna.01"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "m": [
+     {
+      "t": "Home",
+      "a": "anna@example.org",
+      "pf": true
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "@anna.01"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ten languages, three booking links, five wishlist links, twenty relations, ten sizes, ten identifiers",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "basic"
+     },
+     {
+      "c": "en",
+      "lv": "basic"
+     },
+     {
+      "c": "fr",
+      "lv": "basic"
+     },
+     {
+      "c": "es",
+      "lv": "basic"
+     },
+     {
+      "c": "it",
+      "lv": "basic"
+     },
+     {
+      "c": "nl",
+      "lv": "basic"
+     },
+     {
+      "c": "pl",
+      "lv": "basic"
+     },
+     {
+      "c": "pt",
+      "lv": "basic"
+     },
+     {
+      "c": "sv",
+      "lv": "basic"
+     },
+     {
+      "c": "da",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://cal.example/1"
+     },
+     {
+      "u": "https://cal.example/2"
+     },
+     {
+      "u": "https://cal.example/3"
+     }
+    ],
+    "wl": [
+     {
+      "u": "https://wish.example/1"
+     },
+     {
+      "u": "https://wish.example/2"
+     },
+     {
+      "u": "https://wish.example/3"
+     },
+     {
+      "u": "https://wish.example/4"
+     },
+     {
+      "u": "https://wish.example/5"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Friend",
+      "nm": "Friend 0"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 1"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 2"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 3"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 4"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 5"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 6"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 7"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 8"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 9"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 10"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 11"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 12"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 13"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 14"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 15"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 16"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 17"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 18"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 19"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Custom",
+      "l": "Size 0",
+      "v": "0"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 1",
+      "v": "1"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 2",
+      "v": "2"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 3",
+      "v": "3"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 4",
+      "v": "4"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 5",
+      "v": "5"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 6",
+      "v": "6"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 7",
+      "v": "7"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 8",
+      "v": "8"
+     },
+     {
+      "t": "Custom",
+      "l": "Size 9",
+      "v": "9"
+     }
+    ],
+    "tx": [
+     {
+      "t": "Custom",
+      "l": "Id 0",
+      "v": "0"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 1",
+      "v": "1"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 2",
+      "v": "2"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 3",
+      "v": "3"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 4",
+      "v": "4"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 5",
+      "v": "5"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 6",
+      "v": "6"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 7",
+      "v": "7"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 8",
+      "v": "8"
+     },
+     {
+      "t": "Custom",
+      "l": "Id 9",
+      "v": "9"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "basic"
+     },
+     {
+      "c": "en",
+      "lv": "basic"
+     },
+     {
+      "c": "fr",
+      "lv": "basic"
+     },
+     {
+      "c": "es",
+      "lv": "basic"
+     },
+     {
+      "c": "it",
+      "lv": "basic"
+     },
+     {
+      "c": "nl",
+      "lv": "basic"
+     },
+     {
+      "c": "pl",
+      "lv": "basic"
+     },
+     {
+      "c": "pt",
+      "lv": "basic"
+     },
+     {
+      "c": "sv",
+      "lv": "basic"
+     },
+     {
+      "c": "da",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://cal.example/1"
+     },
+     {
+      "u": "https://cal.example/2"
+     },
+     {
+      "u": "https://cal.example/3"
+     }
+    ],
+    "tx": [
+     {
+      "l": "Id 0",
+      "t": "Custom",
+      "v": "0"
+     },
+     {
+      "l": "Id 1",
+      "t": "Custom",
+      "v": "1"
+     },
+     {
+      "l": "Id 2",
+      "t": "Custom",
+      "v": "2"
+     },
+     {
+      "l": "Id 3",
+      "t": "Custom",
+      "v": "3"
+     },
+     {
+      "l": "Id 4",
+      "t": "Custom",
+      "v": "4"
+     },
+     {
+      "l": "Id 5",
+      "t": "Custom",
+      "v": "5"
+     },
+     {
+      "l": "Id 6",
+      "t": "Custom",
+      "v": "6"
+     },
+     {
+      "l": "Id 7",
+      "t": "Custom",
+      "v": "7"
+     },
+     {
+      "l": "Id 8",
+      "t": "Custom",
+      "v": "8"
+     },
+     {
+      "l": "Id 9",
+      "t": "Custom",
+      "v": "9"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Friend",
+      "nm": "Friend 0"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 1"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 2"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 3"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 4"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 5"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 6"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 7"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 8"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 9"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 10"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 11"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 12"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 13"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 14"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 15"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 16"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 17"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 18"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 19"
+     }
+    ],
+    "wl": [
+     {
+      "u": "https://wish.example/1"
+     },
+     {
+      "u": "https://wish.example/2"
+     },
+     {
+      "u": "https://wish.example/3"
+     },
+     {
+      "u": "https://wish.example/4"
+     },
+     {
+      "u": "https://wish.example/5"
+     }
+    ],
+    "sz": [
+     {
+      "l": "Size 0",
+      "t": "Custom",
+      "v": "0"
+     },
+     {
+      "l": "Size 1",
+      "t": "Custom",
+      "v": "1"
+     },
+     {
+      "l": "Size 2",
+      "t": "Custom",
+      "v": "2"
+     },
+     {
+      "l": "Size 3",
+      "t": "Custom",
+      "v": "3"
+     },
+     {
+      "l": "Size 4",
+      "t": "Custom",
+      "v": "4"
+     },
+     {
+      "l": "Size 5",
+      "t": "Custom",
+      "v": "5"
+     },
+     {
+      "l": "Size 6",
+      "t": "Custom",
+      "v": "6"
+     },
+     {
+      "l": "Size 7",
+      "t": "Custom",
+      "v": "7"
+     },
+     {
+      "l": "Size 8",
+      "t": "Custom",
+      "v": "8"
+     },
+     {
+      "l": "Size 9",
+      "t": "Custom",
+      "v": "9"
+     }
+    ]
+   }
+  },
+  {
+   "name": "about me of 500 characters",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "ab": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna",
+     "ab": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "pronouns of 32 characters",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "pr": "pppppppppppppppppppppppppppppppp"
+    }
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna",
+     "pr": "pppppppppppppppppppppppppppppppp"
+    }
+   }
+  },
+  {
+   "name": "VAT ID of Greece (GR) and Northern Ireland (XI)",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "GR123456789"
+     },
+     {
+      "t": "VAT",
+      "v": "xi 123 4567 89"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "GR123456789"
+     },
+     {
+      "t": "VAT",
+      "v": "XI123456789"
+     }
+    ]
+   }
+  },
+  {
+   "name": "relation names keep their markup out",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Sibling",
+      "nm": "<b>Ben</b> Muster"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Sibling",
+      "nm": "Ben Muster"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a group with two nicknames",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "A",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "B",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "a group with two forms of address",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "ad": [
+     {
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     },
+     {
+      "v": "informal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "form of address not formal or informal",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "ad": [
+     {
+      "v": "casual",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "form of address of the name object not formal or informal",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "ad": "casual"
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "nickname over 64 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "pronouns over 32 characters",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "pr": "ppppppppppppppppppppppppppppppppp"
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "about me over 500 characters",
+   "in": {
+    "n": {
+     "g": "Anna",
+     "ab": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "two preferred entries",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "p": [
+     {
+      "t": "Mobile",
+      "n": "+49 171 9999999",
+      "pf": true
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "@anna.01",
+      "pf": true
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability without a time zone",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability with an unknown time zone",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "Mars/Olympus_Mons",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability with a time zone in the wrong case",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "europe/berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability with a UTC offset instead of a zone",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "+01:00",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability with an interval ending before it starts",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "UTC",
+     "d": [
+      [
+       {
+        "f": "17:00",
+        "t": "09:00"
+       }
+      ]
+     ],
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "reachability note over 200 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rh": {
+     "tz": "UTC",
+     "x": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "away notice over 300 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "away contact over 200 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "c": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "away notice with a day that does not exist",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "2027-02-30",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "away notice with a day without its year",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "--03-31",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    }
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "eleven languages",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "basic"
+     },
+     {
+      "c": "en",
+      "lv": "basic"
+     },
+     {
+      "c": "fr",
+      "lv": "basic"
+     },
+     {
+      "c": "es",
+      "lv": "basic"
+     },
+     {
+      "c": "it",
+      "lv": "basic"
+     },
+     {
+      "c": "nl",
+      "lv": "basic"
+     },
+     {
+      "c": "pl",
+      "lv": "basic"
+     },
+     {
+      "c": "pt",
+      "lv": "basic"
+     },
+     {
+      "c": "sv",
+      "lv": "basic"
+     },
+     {
+      "c": "da",
+      "lv": "basic"
+     },
+     {
+      "c": "fi",
+      "lv": "basic"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "language code that is none",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "German",
+      "lv": "native"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "language without a level",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "de"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "language with an unknown level",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "good"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "four booking links",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "bk": [
+     {
+      "u": "https://cal.example/1"
+     },
+     {
+      "u": "https://cal.example/2"
+     },
+     {
+      "u": "https://cal.example/3"
+     },
+     {
+      "u": "https://cal.example/4"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "booking link with http",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "bk": [
+     {
+      "u": "http://cal.example/anna"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "booking link over 200 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "bk": [
+     {
+      "u": "https://cal.example/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "booking link label over 64 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "bk": [
+     {
+      "u": "https://cal.example/a",
+      "l": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "six wishlist links",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "wl": [
+     {
+      "u": "https://wish.example/1"
+     },
+     {
+      "u": "https://wish.example/2"
+     },
+     {
+      "u": "https://wish.example/3"
+     },
+     {
+      "u": "https://wish.example/4"
+     },
+     {
+      "u": "https://wish.example/5"
+     },
+     {
+      "u": "https://wish.example/6"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "wishlist link that is no web address",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "wl": [
+     {
+      "u": "javascript:alert(1)"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "VAT ID of a country outside VIES",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "CHE-123.456.789"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "VAT ID without a digit",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "DEABCDEF"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "VAT ID number too long",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "DE1234567890123"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "tax number with a country of three letters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "TaxNumber",
+      "v": "123",
+      "co": "DEU"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "Custom identifier without label",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "Custom",
+      "v": "123"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "identifier of an unknown type",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "EORI",
+      "v": "123"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "identifier over 64 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "Register",
+      "v": "11111111111111111111111111111111111111111111111111111111111111111"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "eleven identifiers",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "tx": [
+     {
+      "t": "Register",
+      "v": "0"
+     },
+     {
+      "t": "Register",
+      "v": "1"
+     },
+     {
+      "t": "Register",
+      "v": "2"
+     },
+     {
+      "t": "Register",
+      "v": "3"
+     },
+     {
+      "t": "Register",
+      "v": "4"
+     },
+     {
+      "t": "Register",
+      "v": "5"
+     },
+     {
+      "t": "Register",
+      "v": "6"
+     },
+     {
+      "t": "Register",
+      "v": "7"
+     },
+     {
+      "t": "Register",
+      "v": "8"
+     },
+     {
+      "t": "Register",
+      "v": "9"
+     },
+     {
+      "t": "Register",
+      "v": "10"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "twenty-one relations",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Friend",
+      "nm": "Friend 0"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 1"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 2"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 3"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 4"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 5"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 6"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 7"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 8"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 9"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 10"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 11"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 12"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 13"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 14"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 15"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 16"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 17"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 18"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 19"
+     },
+     {
+      "t": "Friend",
+      "nm": "Friend 20"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "relation name over 100 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Friend",
+      "nm": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "Custom relation without label",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Custom",
+      "nm": "Lena"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "relation of an unknown type",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "rl": [
+     {
+      "t": "Colleague",
+      "nm": "Lena"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "eleven sizes",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "sz": [
+     {
+      "t": "Custom",
+      "l": "S0",
+      "v": "0"
+     },
+     {
+      "t": "Custom",
+      "l": "S1",
+      "v": "1"
+     },
+     {
+      "t": "Custom",
+      "l": "S2",
+      "v": "2"
+     },
+     {
+      "t": "Custom",
+      "l": "S3",
+      "v": "3"
+     },
+     {
+      "t": "Custom",
+      "l": "S4",
+      "v": "4"
+     },
+     {
+      "t": "Custom",
+      "l": "S5",
+      "v": "5"
+     },
+     {
+      "t": "Custom",
+      "l": "S6",
+      "v": "6"
+     },
+     {
+      "t": "Custom",
+      "l": "S7",
+      "v": "7"
+     },
+     {
+      "t": "Custom",
+      "l": "S8",
+      "v": "8"
+     },
+     {
+      "t": "Custom",
+      "l": "S9",
+      "v": "9"
+     },
+     {
+      "t": "Custom",
+      "l": "S10",
+      "v": "10"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "size over 32 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "sz": [
+     {
+      "t": "Clothing",
+      "v": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "size system over 16 characters",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "sz": [
+     {
+      "t": "Clothing",
+      "v": "M",
+      "sy": "sssssssssssssssss"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "Custom size without label",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "sz": [
+     {
+      "t": "Custom",
+      "v": "7"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "size of an unknown type",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "sz": [
+     {
+      "t": "Hat",
+      "v": "57"
+     }
+    ]
+   },
+   "today": "2026-12-14",
+   "refused": true
+  },
+  {
+   "name": "two different nicknames and forms of address per group are kept as they are",
+   "in": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "id": "n1",
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "n2",
+      "v": "Frau M.",
+      "g": [
+       "22222222-2222-4222-8222-222222222222",
+       "33333333-3333-4333-8333-333333333333"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "id": "d2",
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333"
+   ],
+   "today": "2026-12-14",
+   "out": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222",
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Frau M."
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ]
+   }
+  }
+ ],
+ "view": [
+  {
+   "name": "group 1: its nickname and form of address with the name, the year of the birthday, reachability, the away notice",
+   "profile": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ab": "Gardener and beekeeper.\n\nAsk me about bees!"
+    },
+    "a": [
+     {
+      "t": "Invoice",
+      "id": "a1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "co": "Germany",
+      "pc": "50667"
+     }
+    ],
+    "p": [
+     {
+      "t": "Mobile",
+      "id": "p1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "n": "+49 171 9999999",
+      "pf": true
+     },
+     {
+      "t": "Home",
+      "id": "p2",
+      "n": "+49 30 1234567"
+     }
+    ],
+    "m": [
+     {
+      "t": "Invoice",
+      "id": "m1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "a": "invoices@anna.example"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "1980-02-29",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "id": "i1",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Anni"
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ],
+    "lg": [
+     {
+      "id": "l1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "id": "l2",
+      "c": "en-US",
+      "lv": "fluent"
+     },
+     {
+      "id": "l3",
+      "c": "zh-Hant-TW",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "l": "30 minutes",
+      "id": "b1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "u": "https://cal.example/anna"
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "id": "t1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "id": "t2",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "l": "Amtsgericht Köln",
+      "t": "Register",
+      "id": "t3",
+      "v": "HRB 12345"
+     },
+     {
+      "l": "EORI",
+      "t": "Custom",
+      "id": "t4",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "id": "r1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "nm": "Max Muster"
+     },
+     {
+      "l": "Godchild",
+      "t": "Custom",
+      "id": "r2",
+      "nm": "Lena"
+     }
+    ],
+    "wl": [
+     {
+      "l": "Books",
+      "id": "w1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://wish.example/anna"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Shoes",
+      "id": "z1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "39",
+      "sy": "EU"
+     },
+     {
+      "l": "Gloves",
+      "t": "Custom",
+      "id": "z2",
+      "v": "7"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "Not on holidays",
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "On parental leave",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    }
+   },
+   "group": "11111111-1111-4111-8111-111111111111",
+   "today": "2026-12-14",
+   "out": "{\"c\":{\"aw\":{\"c\":\"Ben: +49 30 7654321\",\"until\":\"2027-03-31\",\"x\":\"On parental leave\"},\"e\":[{\"d\":\"1980-02-29\",\"id\":\"e1\",\"t\":\"Birthday\",\"vf\":[{\"s\":\"eid\",\"sg\":\"c2ln\",\"st\":\"{\\\"t\\\":\\\"birthday\\\"}\"}]}],\"lg\":[{\"c\":\"de\",\"id\":\"l1\",\"lv\":\"native\"}],\"n\":{\"ab\":\"Gardener and beekeeper.\\n\\nAsk me about bees!\",\"ad\":\"informal\",\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Annie\",\"pr\":\"she/her\"},\"p\":[{\"id\":\"p1\",\"n\":\"+49 171 9999999\",\"pf\":true,\"t\":\"Mobile\"}],\"rh\":{\"d\":[[{\"f\":\"09:00\",\"t\":\"12:30\"},{\"f\":\"13:30\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"13:00\"}],[],[]],\"tz\":\"Europe/Berlin\",\"x\":\"Not on holidays\"},\"rl\":[{\"id\":\"r1\",\"nm\":\"Max Muster\",\"t\":\"Partner\"}],\"sz\":[{\"id\":\"z1\",\"sy\":\"EU\",\"t\":\"Shoes\",\"v\":\"39\"}],\"wl\":[{\"id\":\"w1\",\"l\":\"Books\",\"u\":\"https://wish.example/anna\"}]},\"v\":1}"
+  },
+  {
+   "name": "group 2: another nickname, formal, the birthday without year and without its attestation",
+   "profile": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ab": "Gardener and beekeeper.\n\nAsk me about bees!"
+    },
+    "a": [
+     {
+      "t": "Invoice",
+      "id": "a1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "co": "Germany",
+      "pc": "50667"
+     }
+    ],
+    "p": [
+     {
+      "t": "Mobile",
+      "id": "p1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "n": "+49 171 9999999",
+      "pf": true
+     },
+     {
+      "t": "Home",
+      "id": "p2",
+      "n": "+49 30 1234567"
+     }
+    ],
+    "m": [
+     {
+      "t": "Invoice",
+      "id": "m1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "a": "invoices@anna.example"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "1980-02-29",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "id": "i1",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Anni"
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ],
+    "lg": [
+     {
+      "id": "l1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "id": "l2",
+      "c": "en-US",
+      "lv": "fluent"
+     },
+     {
+      "id": "l3",
+      "c": "zh-Hant-TW",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "l": "30 minutes",
+      "id": "b1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "u": "https://cal.example/anna"
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "id": "t1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "id": "t2",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "l": "Amtsgericht Köln",
+      "t": "Register",
+      "id": "t3",
+      "v": "HRB 12345"
+     },
+     {
+      "l": "EORI",
+      "t": "Custom",
+      "id": "t4",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "id": "r1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "nm": "Max Muster"
+     },
+     {
+      "l": "Godchild",
+      "t": "Custom",
+      "id": "r2",
+      "nm": "Lena"
+     }
+    ],
+    "wl": [
+     {
+      "l": "Books",
+      "id": "w1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://wish.example/anna"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Shoes",
+      "id": "z1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "39",
+      "sy": "EU"
+     },
+     {
+      "l": "Gloves",
+      "t": "Custom",
+      "id": "z2",
+      "v": "7"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "Not on holidays",
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "On parental leave",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    }
+   },
+   "group": "22222222-2222-4222-8222-222222222222",
+   "today": "2026-12-14",
+   "out": "{\"c\":{\"a\":[{\"c\":\"Köln\",\"co\":\"Germany\",\"id\":\"a1\",\"pc\":\"50667\",\"s\":\"Hauptstr. 1\",\"t\":\"Invoice\"}],\"aw\":{\"c\":\"Ben: +49 30 7654321\",\"until\":\"2027-03-31\",\"x\":\"On parental leave\"},\"bk\":[{\"id\":\"b1\",\"l\":\"30 minutes\",\"u\":\"https://cal.example/anna\"}],\"e\":[{\"d\":\"--02-29\",\"id\":\"e1\",\"t\":\"Birthday\"}],\"m\":[{\"a\":\"invoices@anna.example\",\"id\":\"m1\",\"t\":\"Invoice\"}],\"n\":{\"ab\":\"Gardener and beekeeper.\\n\\nAsk me about bees!\",\"ad\":\"formal\",\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Annie\",\"pr\":\"she/her\"},\"tx\":[{\"id\":\"t1\",\"t\":\"VAT\",\"v\":\"DE123456789\"}]},\"v\":1}"
+  },
+  {
+   "name": "group 3: a nickname, no form of address entry (nothing in the view), no date",
+   "profile": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ab": "Gardener and beekeeper.\n\nAsk me about bees!"
+    },
+    "a": [
+     {
+      "t": "Invoice",
+      "id": "a1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "co": "Germany",
+      "pc": "50667"
+     }
+    ],
+    "p": [
+     {
+      "t": "Mobile",
+      "id": "p1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "n": "+49 171 9999999",
+      "pf": true
+     },
+     {
+      "t": "Home",
+      "id": "p2",
+      "n": "+49 30 1234567"
+     }
+    ],
+    "m": [
+     {
+      "t": "Invoice",
+      "id": "m1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "a": "invoices@anna.example"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "1980-02-29",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "id": "i1",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Anni"
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ],
+    "lg": [
+     {
+      "id": "l1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "id": "l2",
+      "c": "en-US",
+      "lv": "fluent"
+     },
+     {
+      "id": "l3",
+      "c": "zh-Hant-TW",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "l": "30 minutes",
+      "id": "b1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "u": "https://cal.example/anna"
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "id": "t1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "id": "t2",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "l": "Amtsgericht Köln",
+      "t": "Register",
+      "id": "t3",
+      "v": "HRB 12345"
+     },
+     {
+      "l": "EORI",
+      "t": "Custom",
+      "id": "t4",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "id": "r1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "nm": "Max Muster"
+     },
+     {
+      "l": "Godchild",
+      "t": "Custom",
+      "id": "r2",
+      "nm": "Lena"
+     }
+    ],
+    "wl": [
+     {
+      "l": "Books",
+      "id": "w1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://wish.example/anna"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Shoes",
+      "id": "z1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "39",
+      "sy": "EU"
+     },
+     {
+      "l": "Gloves",
+      "t": "Custom",
+      "id": "z2",
+      "v": "7"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "Not on holidays",
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "On parental leave",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    }
+   },
+   "group": "33333333-3333-4333-8333-333333333333",
+   "today": "2026-12-14",
+   "out": "{\"c\":{\"n\":{\"ab\":\"Gardener and beekeeper.\\n\\nAsk me about bees!\",\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Anni\",\"pr\":\"she/her\"}},\"v\":1}"
+  },
+  {
+   "name": "the away notice after its last day is not in the view",
+   "profile": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ab": "Gardener and beekeeper.\n\nAsk me about bees!"
+    },
+    "a": [
+     {
+      "t": "Invoice",
+      "id": "a1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "co": "Germany",
+      "pc": "50667"
+     }
+    ],
+    "p": [
+     {
+      "t": "Mobile",
+      "id": "p1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "n": "+49 171 9999999",
+      "pf": true
+     },
+     {
+      "t": "Home",
+      "id": "p2",
+      "n": "+49 30 1234567"
+     }
+    ],
+    "m": [
+     {
+      "t": "Invoice",
+      "id": "m1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "a": "invoices@anna.example"
+     }
+    ],
+    "e": [
+     {
+      "t": "Birthday",
+      "id": "e1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "d": "1980-02-29",
+      "gy": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "id": "i1",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "nn": [
+     {
+      "id": "n1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "Annie"
+     },
+     {
+      "id": "n2",
+      "g": [
+       "33333333-3333-4333-8333-333333333333"
+      ],
+      "v": "Anni"
+     }
+    ],
+    "ad": [
+     {
+      "id": "d1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "informal"
+     },
+     {
+      "id": "d2",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "formal"
+     }
+    ],
+    "lg": [
+     {
+      "id": "l1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "id": "l2",
+      "c": "en-US",
+      "lv": "fluent"
+     },
+     {
+      "id": "l3",
+      "c": "zh-Hant-TW",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "l": "30 minutes",
+      "id": "b1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "u": "https://cal.example/anna"
+     },
+     {
+      "id": "b2",
+      "u": "https://book.example/anna?x=1"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "id": "t1",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ],
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "id": "t2",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "l": "Amtsgericht Köln",
+      "t": "Register",
+      "id": "t3",
+      "v": "HRB 12345"
+     },
+     {
+      "l": "EORI",
+      "t": "Custom",
+      "id": "t4",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "id": "r1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "nm": "Max Muster"
+     },
+     {
+      "l": "Godchild",
+      "t": "Custom",
+      "id": "r2",
+      "nm": "Lena"
+     }
+    ],
+    "wl": [
+     {
+      "l": "Books",
+      "id": "w1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "u": "https://wish.example/anna"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Shoes",
+      "id": "z1",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "v": "39",
+      "sy": "EU"
+     },
+     {
+      "l": "Gloves",
+      "t": "Custom",
+      "id": "z2",
+      "v": "7"
+     }
+    ],
+    "rh": {
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "Not on holidays",
+     "tz": "Europe/Berlin",
+     "g": [
+      "11111111-1111-4111-8111-111111111111"
+     ]
+    },
+    "aw": {
+     "x": "On parental leave",
+     "until": "2027-03-31",
+     "c": "Ben: +49 30 7654321",
+     "g": [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222"
+     ]
+    }
+   },
+   "group": "11111111-1111-4111-8111-111111111111",
+   "today": "2027-04-01",
+   "out": "{\"c\":{\"e\":[{\"d\":\"1980-02-29\",\"id\":\"e1\",\"t\":\"Birthday\",\"vf\":[{\"s\":\"eid\",\"sg\":\"c2ln\",\"st\":\"{\\\"t\\\":\\\"birthday\\\"}\"}]}],\"lg\":[{\"c\":\"de\",\"id\":\"l1\",\"lv\":\"native\"}],\"n\":{\"ab\":\"Gardener and beekeeper.\\n\\nAsk me about bees!\",\"ad\":\"informal\",\"f\":\"Muster\",\"g\":\"Anna\",\"nn\":\"Annie\",\"pr\":\"she/her\"},\"p\":[{\"id\":\"p1\",\"n\":\"+49 171 9999999\",\"pf\":true,\"t\":\"Mobile\"}],\"rh\":{\"d\":[[{\"f\":\"09:00\",\"t\":\"12:30\"},{\"f\":\"13:30\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"17:00\"}],[{\"f\":\"09:00\",\"t\":\"13:00\"}],[],[]],\"tz\":\"Europe/Berlin\",\"x\":\"Not on holidays\"},\"rl\":[{\"id\":\"r1\",\"nm\":\"Max Muster\",\"t\":\"Partner\"}],\"sz\":[{\"id\":\"z1\",\"sy\":\"EU\",\"t\":\"Shoes\",\"v\":\"39\"}],\"wl\":[{\"id\":\"w1\",\"l\":\"Books\",\"u\":\"https://wish.example/anna\"}]},\"v\":1}"
+  },
+  {
+   "name": "without the lists: n.nn as stored goes to every group (not yet converted)",
+   "profile": {
+    "n": {
+     "g": "Anna",
+     "nn": "Annie"
+    },
+    "p": [
+     {
+      "id": "p1",
+      "t": "Mobile",
+      "n": "+49 171 9999999",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "group": "22222222-2222-4222-8222-222222222222",
+   "today": "2026-12-14",
+   "out": "{\"c\":{\"n\":{\"g\":\"Anna\",\"nn\":\"Annie\"},\"p\":[{\"id\":\"p1\",\"n\":\"+49 171 9999999\",\"t\":\"Mobile\"}]},\"v\":1}"
+  },
+  {
+   "name": "a date without a year stays as it is; gy [] hides the year from every group",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "e": [
+     {
+      "id": "e1",
+      "t": "Birthday",
+      "d": "1980-05-01",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "gy": [],
+      "vf": [
+       {
+        "st": "{\"t\":\"birthday\"}",
+        "sg": "c2ln",
+        "s": "eid"
+       }
+      ]
+     },
+     {
+      "id": "e3",
+      "t": "Custom",
+      "l": "Name day",
+      "d": "--07-26",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ],
+      "gy": []
+     }
+    ]
+   },
+   "group": "11111111-1111-4111-8111-111111111111",
+   "today": "2026-12-14",
+   "out": "{\"c\":{\"e\":[{\"d\":\"--05-01\",\"id\":\"e1\",\"t\":\"Birthday\"},{\"d\":\"--07-26\",\"id\":\"e3\",\"l\":\"Name day\",\"t\":\"Custom\"}],\"n\":{\"g\":\"Anna\"}},\"v\":1}"
+  }
+ ],
+ "reach": [
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-14T08:00:00Z",
+   "readerTz": "Europe/Paris",
+   "note": "Monday 09:00 in Berlin: the first interval starts",
+   "out": {
+    "now": true,
+    "time": "09:00",
+    "day": 0,
+    "otherZone": false
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-14T11:45:00Z",
+   "readerTz": "Europe/Berlin",
+   "note": "Monday 12:45: the lunch break",
+   "out": {
+    "now": false,
+    "time": "12:45",
+    "day": 0,
+    "otherZone": false
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-14T21:10:00Z",
+   "readerTz": "America/New_York",
+   "note": "Monday 22:10 in Berlin, 16:10 in New York",
+   "out": {
+    "now": false,
+    "time": "22:10",
+    "day": 0,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-18T11:59:00Z",
+   "readerTz": "Asia/Kolkata",
+   "note": "Friday 12:59 in Berlin",
+   "out": {
+    "now": true,
+    "time": "12:59",
+    "day": 4,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-18T12:00:00Z",
+   "readerTz": "Asia/Kolkata",
+   "note": "Friday 13:00: the interval has ended",
+   "out": {
+    "now": false,
+    "time": "13:00",
+    "day": 4,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-19T10:00:00Z",
+   "readerTz": "Europe/Berlin",
+   "note": "Saturday",
+   "out": {
+    "now": false,
+    "time": "11:00",
+    "day": 5,
+    "otherZone": false
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-07-06T07:00:00Z",
+   "readerTz": "Europe/London",
+   "note": "summer time: Monday 09:00 in Berlin (UTC+2), London UTC+1",
+   "out": {
+    "now": true,
+    "time": "09:00",
+    "day": 0,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "Europe/Berlin",
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-03-29T00:30:00Z",
+   "readerTz": "Europe/London",
+   "note": "Sunday 01:30 in Berlin (UTC+1) before summer time starts, London UTC+0",
+   "out": {
+    "now": false,
+    "time": "01:30",
+    "day": 6,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "America/New_York",
+    "d": [
+     [],
+     [],
+     [],
+     [],
+     [],
+     [],
+     [
+      {
+       "f": "20:00",
+       "t": "24:00"
+      }
+     ]
+    ]
+   },
+   "now": "2026-12-14T04:59:00Z",
+   "readerTz": "Europe/Berlin",
+   "note": "Sunday 23:59 in New York, already Monday in Berlin",
+   "out": {
+    "now": true,
+    "time": "23:59",
+    "day": 6,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "America/New_York",
+    "d": [
+     [],
+     [],
+     [],
+     [],
+     [],
+     [],
+     [
+      {
+       "f": "20:00",
+       "t": "24:00"
+      }
+     ]
+    ]
+   },
+   "now": "2026-12-14T05:00:00Z",
+   "readerTz": "Europe/Berlin",
+   "note": "Monday 00:00 in New York",
+   "out": {
+    "now": false,
+    "time": "00:00",
+    "day": 0,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "tz": "Asia/Kolkata"
+   },
+   "now": "2026-12-14T12:00:00Z",
+   "readerTz": "Asia/Calcutta",
+   "note": "no hours: reachable unknown; the same offset under the old name",
+   "out": {
+    "now": null,
+    "time": "17:30",
+    "day": 0,
+    "otherZone": false
+   }
+  },
+  {
+   "rh": {
+    "tz": "Australia/Lord_Howe",
+    "d": [
+     [
+      {
+       "f": "00:00",
+       "t": "24:00"
+      }
+     ]
+    ]
+   },
+   "now": "2026-12-13T13:30:00Z",
+   "readerTz": "UTC",
+   "note": "a half-hour offset in summer (UTC+11): Monday 00:30",
+   "out": {
+    "now": true,
+    "time": "00:30",
+    "day": 0,
+    "otherZone": true
+   }
+  },
+  {
+   "rh": {
+    "d": [
+     [
+      {
+       "f": "09:00",
+       "t": "12:30"
+      },
+      {
+       "f": "13:30",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "17:00"
+      }
+     ],
+     [
+      {
+       "f": "09:00",
+       "t": "13:00"
+      }
+     ],
+     [],
+     []
+    ]
+   },
+   "now": "2026-12-14T08:00:00Z",
+   "readerTz": "UTC",
+   "note": "no time zone: nothing to say",
+   "out": null
+  }
+ ],
+ "hours": [
+  {
+   "d": [
+    [
+     {
+      "f": "09:00",
+      "t": "12:30"
+     },
+     {
+      "f": "13:30",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "13:00"
+     }
+    ],
+    [],
+    []
+   ],
+   "text": "Mo 09:00-12:30,13:30-17:00; Tu-Th 09:00-17:00; Fr 09:00-13:00"
+  },
+  {
+   "d": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "f": "10:00",
+      "t": "12:00"
+     },
+     {
+      "f": "13:00",
+      "t": "14:00"
+     }
+    ],
+    [
+     {
+      "f": "10:00",
+      "t": "12:00"
+     },
+     {
+      "f": "13:00",
+      "t": "14:00"
+     }
+    ]
+   ],
+   "text": "Sa-Su 10:00-12:00,13:00-14:00"
+  },
+  {
+   "d": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "text": ""
+  },
+  {
+   "d": [
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ],
+    [
+     {
+      "f": "00:00",
+      "t": "24:00"
+     }
+    ]
+   ],
+   "text": "Mo-Su 00:00-24:00"
+  }
+ ],
+ "hoursRead": [
+  {
+   "text": "Mo-Fr 09:00-17:00",
+   "d": [
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [
+     {
+      "f": "09:00",
+      "t": "17:00"
+     }
+    ],
+    [],
+    []
+   ]
+  },
+  {
+   "text": "Sa,Su 10:00-12:00",
+   "d": null
+  },
+  {
+   "text": "Mo 17:00-09:00",
+   "d": null
+  },
+  {
+   "text": "Fr-Mo 09:00-17:00",
+   "d": null
+  },
+  {
+   "text": "Tu 09:00-12:00,13:00-17:00; Th 08:00-10:00",
+   "d": [
+    [],
+    [
+     {
+      "f": "09:00",
+      "t": "12:00"
+     },
+     {
+      "f": "13:00",
+      "t": "17:00"
+     }
+    ],
+    [],
+    [
+     {
+      "f": "08:00",
+      "t": "10:00"
+     }
+    ],
+    [],
+    [],
+    []
+   ]
+  },
+  {
+   "text": "Mo 9:00-17:00",
+   "d": null
+  },
+  {
+   "text": "",
+   "d": null
+  }
+ ],
+ "away": [
+  {
+   "aw": {
+    "x": "Away",
+    "until": "2026-12-31"
+   },
+   "today": "2026-12-31",
+   "active": true
+  },
+  {
+   "aw": {
+    "x": "Away",
+    "until": "2026-12-31"
+   },
+   "today": "2027-01-01",
+   "active": false
+  },
+  {
+   "aw": {
+    "x": "Away"
+   },
+   "today": "2030-01-01",
+   "active": true
+  },
+  {
+   "aw": {
+    "x": "",
+    "until": "2027-01-01"
+   },
+   "today": "2026-12-14",
+   "active": false
+  }
+ ],
+ "vat": [
+  {
+   "in": "DE123456789",
+   "ok": true,
+   "norm": "DE123456789",
+   "vies": [
+    "DE",
+    "123456789"
+   ]
+  },
+  {
+   "in": "de 123 456 789",
+   "ok": true,
+   "norm": "DE123456789",
+   "vies": [
+    "DE",
+    "123456789"
+   ]
+  },
+  {
+   "in": "DE-123.456.789",
+   "ok": true,
+   "norm": "DE123456789",
+   "vies": [
+    "DE",
+    "123456789"
+   ]
+  },
+  {
+   "in": "GR123456789",
+   "ok": true,
+   "norm": "GR123456789",
+   "vies": [
+    "EL",
+    "123456789"
+   ]
+  },
+  {
+   "in": "EL123456789",
+   "ok": true,
+   "norm": "EL123456789",
+   "vies": [
+    "EL",
+    "123456789"
+   ]
+  },
+  {
+   "in": "ATU12345678",
+   "ok": true,
+   "norm": "ATU12345678",
+   "vies": [
+    "AT",
+    "U12345678"
+   ]
+  },
+  {
+   "in": "FRXX123456789",
+   "ok": true,
+   "norm": "FRXX123456789",
+   "vies": [
+    "FR",
+    "XX123456789"
+   ]
+  },
+  {
+   "in": "NL123456789B01",
+   "ok": true,
+   "norm": "NL123456789B01",
+   "vies": [
+    "NL",
+    "123456789B01"
+   ]
+  },
+  {
+   "in": "XI123456789",
+   "ok": true,
+   "norm": "XI123456789",
+   "vies": [
+    "XI",
+    "123456789"
+   ]
+  },
+  {
+   "in": "CHE123456789",
+   "ok": false,
+   "norm": "CHE123456789",
+   "vies": null
+  },
+  {
+   "in": "DE",
+   "ok": false,
+   "norm": "DE",
+   "vies": null
+  },
+  {
+   "in": "DEABC",
+   "ok": false,
+   "norm": "DEABC",
+   "vies": null
+  },
+  {
+   "in": "DE1234567890123",
+   "ok": false,
+   "norm": "DE1234567890123",
+   "vies": null
+  },
+  {
+   "in": "GB123456789",
+   "ok": false,
+   "norm": "GB123456789",
+   "vies": null
+  }
+ ],
+ "languages": [
+  {
+   "in": "de",
+   "out": "de"
+  },
+  {
+   "in": "DE",
+   "out": "de"
+  },
+  {
+   "in": "pt_br",
+   "out": "pt-BR"
+  },
+  {
+   "in": "pt-BR",
+   "out": "pt-BR"
+  },
+  {
+   "in": "zh-hant-tw",
+   "out": "zh-Hant-TW"
+  },
+  {
+   "in": "es-419",
+   "out": "es-419"
+  },
+  {
+   "in": "gsw",
+   "out": "gsw"
+  },
+  {
+   "in": "sr-Latn",
+   "out": "sr-Latn"
+  },
+  {
+   "in": "German",
+   "out": null
+  },
+  {
+   "in": "e",
+   "out": null
+  },
+  {
+   "in": "de-DE-x-foo",
+   "out": null
+  },
+  {
+   "in": "en-US-POSIX",
+   "out": null
+  },
+  {
+   "in": "",
+   "out": null
+  }
+ ],
+ "timeZones": [
+  {
+   "in": "Europe/Berlin",
+   "ok": true
+  },
+  {
+   "in": "America/Argentina/Buenos_Aires",
+   "ok": true
+  },
+  {
+   "in": "Etc/GMT+1",
+   "ok": true
+  },
+  {
+   "in": "UTC",
+   "ok": true
+  },
+  {
+   "in": "US/Eastern",
+   "ok": true
+  },
+  {
+   "in": "Asia/Calcutta",
+   "ok": true
+  },
+  {
+   "in": "europe/berlin",
+   "ok": false
+  },
+  {
+   "in": "Berlin",
+   "ok": false
+  },
+  {
+   "in": "CET",
+   "ok": false
+  },
+  {
+   "in": "GMT",
+   "ok": false
+  },
+  {
+   "in": "+01:00",
+   "ok": false
+  },
+  {
+   "in": "Mars/Olympus_Mons",
+   "ok": false
+  },
+  {
+   "in": "Europe/Berlin ",
+   "ok": false
+  }
+ ],
+ "vcard": [
+  {
+   "profile": {
+    "n": {
+     "g": "Anna",
+     "f": "Muster",
+     "nn": "Annie",
+     "ad": "informal",
+     "pr": "she/her",
+     "ab": "Gardener.\n\nAsk me about bees; honey, too."
+    },
+    "p": [
+     {
+      "t": "Mobile",
+      "n": "+49 171 9999999"
+     },
+     {
+      "t": "Home",
+      "n": "+49 30 1234567",
+      "pf": true
+     },
+     {
+      "t": "Custom",
+      "l": "Boat",
+      "n": "+49 160 1111111"
+     }
+    ],
+    "m": [
+     {
+      "t": "Home",
+      "a": "anna@example.org"
+     },
+     {
+      "t": "Invoice",
+      "a": "invoices@anna.example"
+     }
+    ],
+    "a": [
+     {
+      "t": "Invoice",
+      "s": "Hauptstr. 1",
+      "pc": "50667",
+      "c": "Köln",
+      "co": "Germany"
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "rh": {
+     "tz": "Europe/Berlin",
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ],
+     "x": "not on holidays"
+    },
+    "aw": {
+     "x": "Away",
+     "until": "2027-01-01"
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "c": "en",
+      "lv": "fluent"
+     },
+     {
+      "c": "pt-BR",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://cal.example/anna",
+      "l": "30 minutes"
+     },
+     {
+      "u": "https://book.example/anna"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "t": "Register",
+      "v": "HRB 12345",
+      "l": "Amtsgericht Köln"
+     },
+     {
+      "t": "Custom",
+      "l": "EORI",
+      "v": "DE1234567890123"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "nm": "Max Muster"
+     },
+     {
+      "t": "Child",
+      "nm": "Lena"
+     },
+     {
+      "t": "Parent",
+      "nm": "Eva"
+     },
+     {
+      "t": "Sibling",
+      "nm": "Ben"
+     },
+     {
+      "t": "Relative",
+      "nm": "Tom"
+     },
+     {
+      "t": "Friend",
+      "nm": "Kim"
+     },
+     {
+      "t": "Custom",
+      "l": "Godchild",
+      "nm": "Mia, the little one"
+     }
+    ],
+    "wl": [
+     {
+      "u": "https://wish.example/anna"
+     },
+     {
+      "u": "https://books.example/list",
+      "l": "Books"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Clothing",
+      "v": "M",
+      "sy": "EU"
+     },
+     {
+      "t": "Shoes",
+      "v": "39"
+     },
+     {
+      "t": "Ring",
+      "v": "54",
+      "sy": "EU"
+     },
+     {
+      "t": "Custom",
+      "l": "Gloves",
+      "v": "7"
+     }
+    ]
+   },
+   "lines": [
+    "NICKNAME:Annie",
+    "X-PRONOUNS:she/her",
+    "X-FORM-OF-ADDRESS:informal",
+    "TEL;TYPE=CELL:+49 171 9999999",
+    "TEL;TYPE=HOME,VOICE,pref:+49 30 1234567",
+    "item1.TEL:+49 160 1111111",
+    "item1.X-ABLabel:Boat",
+    "EMAIL;TYPE=INTERNET,HOME:anna@example.org",
+    "EMAIL;TYPE=INTERNET,x-invoice:invoices@anna.example",
+    "ADR;TYPE=x-invoice:;;Hauptstr. 1;Köln;;50667;Germany",
+    "IMPP;X-SERVICE-TYPE=Signal:x-apple:+49 171 9999999",
+    "TZ;VALUE=text:Europe/Berlin",
+    "X-REACHABLE:Mo 09:00-12:30\\,13:30-17:00\\; Tu-Th 09:00-17:00\\; Fr 09:00-13:00",
+    "X-LANG;X-LEVEL=native:de",
+    "X-LANG;X-LEVEL=fluent:en",
+    "X-LANG;X-LEVEL=basic:pt-BR",
+    "book1.X-CALURI:https://cal.example/anna",
+    "book1.X-ABLabel:30 minutes",
+    "book2.X-CALURI:https://book.example/anna",
+    "tax1.X-VAT-ID:DE123456789",
+    "tax2.X-TAX-NUMBER;X-COUNTRY=DE:12/345/67890",
+    "tax3.X-REGISTER:HRB 12345",
+    "tax3.X-ABLabel:Amtsgericht Köln",
+    "tax4.X-BUSINESS-ID:DE1234567890123",
+    "tax4.X-ABLabel:EORI",
+    "rel1.X-ABRELATEDNAMES:Max Muster",
+    "rel1.X-ABLabel:_$!<Partner>!$_",
+    "rel2.X-ABRELATEDNAMES:Lena",
+    "rel2.X-ABLabel:_$!<Child>!$_",
+    "rel3.X-ABRELATEDNAMES:Eva",
+    "rel3.X-ABLabel:_$!<Parent>!$_",
+    "rel4.X-ABRELATEDNAMES:Ben",
+    "rel4.X-ABLabel:_$!<Sibling>!$_",
+    "rel5.X-ABRELATEDNAMES:Tom",
+    "rel5.X-ABLabel:Relative",
+    "rel6.X-ABRELATEDNAMES:Kim",
+    "rel6.X-ABLabel:_$!<Friend>!$_",
+    "rel7.X-ABRELATEDNAMES:Mia\\, the little one",
+    "rel7.X-ABLabel:Godchild",
+    "wish1.URL:https://wish.example/anna",
+    "wish1.X-ABLabel:Wishlist",
+    "wish2.URL:https://books.example/list",
+    "wish2.X-ABLabel:Wishlist: Books",
+    "X-SIZE;TYPE=clothing;X-SYSTEM=EU:M",
+    "X-SIZE;TYPE=shoes:39",
+    "X-SIZE;TYPE=ring;X-SYSTEM=EU:54",
+    "X-SIZE;TYPE=Gloves:7",
+    "NOTE:Gardener.\\n\\nAsk me about bees\\; honey\\, too."
+   ],
+   "absent": [
+    "X-AWAY",
+    "AWAY"
+   ]
+  }
+ ],
+ "read": [
+  {
+   "name": "what is written reads back (own contact import)",
+   "vcard": "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Anna Muster\r\nN:Muster;Anna;;;\r\nNICKNAME:Annie\r\nX-PRONOUNS:she/her\r\nX-FORM-OF-ADDRESS:informal\r\nTEL;TYPE=CELL:+49 171 9999999\r\nTEL;TYPE=HOME,VOICE,pref:+49 30 1234567\r\nitem1.TEL:+49 160 1111111\r\nitem1.X-ABLabel:Boat\r\nEMAIL;TYPE=INTERNET,HOME:anna@example.org\r\nEMAIL;TYPE=INTERNET,x-invoice:invoices@anna.example\r\nADR;TYPE=x-invoice:;;Hauptstr. 1;Köln;;50667;Germany\r\nIMPP;X-SERVICE-TYPE=Signal:x-apple:+49 171 9999999\r\nTZ;VALUE=text:Europe/Berlin\r\nX-REACHABLE:Mo 09:00-12:30\\,13:30-17:00\\; Tu-Th 09:00-17:00\\; Fr 09:00-13:0\r\n 0\r\nX-LANG;X-LEVEL=native:de\r\nX-LANG;X-LEVEL=fluent:en\r\nX-LANG;X-LEVEL=basic:pt-BR\r\nbook1.X-CALURI:https://cal.example/anna\r\nbook1.X-ABLabel:30 minutes\r\nbook2.X-CALURI:https://book.example/anna\r\ntax1.X-VAT-ID:DE123456789\r\ntax2.X-TAX-NUMBER;X-COUNTRY=DE:12/345/67890\r\ntax3.X-REGISTER:HRB 12345\r\ntax3.X-ABLabel:Amtsgericht Köln\r\ntax4.X-BUSINESS-ID:DE1234567890123\r\ntax4.X-ABLabel:EORI\r\nrel1.X-ABRELATEDNAMES:Max Muster\r\nrel1.X-ABLabel:_$!<Partner>!$_\r\nrel2.X-ABRELATEDNAMES:Lena\r\nrel2.X-ABLabel:_$!<Child>!$_\r\nrel3.X-ABRELATEDNAMES:Eva\r\nrel3.X-ABLabel:_$!<Parent>!$_\r\nrel4.X-ABRELATEDNAMES:Ben\r\nrel4.X-ABLabel:_$!<Sibling>!$_\r\nrel5.X-ABRELATEDNAMES:Tom\r\nrel5.X-ABLabel:Relative\r\nrel6.X-ABRELATEDNAMES:Kim\r\nrel6.X-ABLabel:_$!<Friend>!$_\r\nrel7.X-ABRELATEDNAMES:Mia\\, the little one\r\nrel7.X-ABLabel:Godchild\r\nwish1.URL:https://wish.example/anna\r\nwish1.X-ABLabel:Wishlist\r\nwish2.URL:https://books.example/list\r\nwish2.X-ABLabel:Wishlist: Books\r\nX-SIZE;TYPE=clothing;X-SYSTEM=EU:M\r\nX-SIZE;TYPE=shoes:39\r\nX-SIZE;TYPE=ring;X-SYSTEM=EU:54\r\nX-SIZE;TYPE=Gloves:7\r\nNOTE:Gardener.\\n\\nAsk me about bees\\; honey\\, too.\r\nEND:VCARD\r\n",
+   "out": {
+    "n": {
+     "f": "Muster",
+     "g": "Anna",
+     "pr": "she/her",
+     "ad": "informal"
+    },
+    "p": [
+     {
+      "t": "Mobile",
+      "n": "+49 171 9999999"
+     },
+     {
+      "t": "Home",
+      "n": "+49 30 1234567",
+      "pf": true
+     },
+     {
+      "t": "Custom",
+      "l": "Boat",
+      "n": "+49 160 1111111"
+     }
+    ],
+    "m": [
+     {
+      "t": "Home",
+      "a": "anna@example.org"
+     },
+     {
+      "t": "Invoice",
+      "a": "invoices@anna.example"
+     }
+    ],
+    "a": [
+     {
+      "t": "Invoice",
+      "po": "",
+      "s": "Hauptstr. 1",
+      "c": "Köln",
+      "r": "",
+      "pc": "50667",
+      "co": "Germany"
+     }
+    ],
+    "im": [
+     {
+      "t": "Signal",
+      "h": "+49 171 9999999"
+     }
+    ],
+    "rh": {
+     "tz": "Europe/Berlin",
+     "d": [
+      [
+       {
+        "f": "09:00",
+        "t": "12:30"
+       },
+       {
+        "f": "13:30",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "17:00"
+       }
+      ],
+      [
+       {
+        "f": "09:00",
+        "t": "13:00"
+       }
+      ],
+      [],
+      []
+     ]
+    },
+    "lg": [
+     {
+      "c": "de",
+      "lv": "native"
+     },
+     {
+      "c": "en",
+      "lv": "fluent"
+     },
+     {
+      "c": "pt-BR",
+      "lv": "basic"
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://cal.example/anna",
+      "l": "30 minutes"
+     },
+     {
+      "u": "https://book.example/anna"
+     }
+    ],
+    "tx": [
+     {
+      "t": "VAT",
+      "v": "DE123456789"
+     },
+     {
+      "t": "TaxNumber",
+      "v": "12/345/67890",
+      "co": "DE"
+     },
+     {
+      "t": "Register",
+      "v": "HRB 12345",
+      "l": "Amtsgericht Köln"
+     },
+     {
+      "t": "Custom",
+      "v": "DE1234567890123",
+      "l": "EORI"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "nm": "Max Muster"
+     },
+     {
+      "t": "Child",
+      "nm": "Lena"
+     },
+     {
+      "t": "Parent",
+      "nm": "Eva"
+     },
+     {
+      "t": "Sibling",
+      "nm": "Ben"
+     },
+     {
+      "t": "Relative",
+      "nm": "Tom"
+     },
+     {
+      "t": "Friend",
+      "nm": "Kim"
+     },
+     {
+      "t": "Custom",
+      "l": "Godchild",
+      "nm": "Mia, the little one"
+     }
+    ],
+    "wl": [
+     {
+      "u": "https://wish.example/anna"
+     },
+     {
+      "u": "https://books.example/list",
+      "l": "Books"
+     }
+    ],
+    "sz": [
+     {
+      "t": "Clothing",
+      "v": "M",
+      "sy": "EU"
+     },
+     {
+      "t": "Shoes",
+      "v": "39"
+     },
+     {
+      "t": "Ring",
+      "v": "54",
+      "sy": "EU"
+     },
+     {
+      "t": "Custom",
+      "l": "Gloves",
+      "v": "7"
+     }
+    ],
+    "nk": "Annie",
+    "nt": "Gardener.\n\nAsk me about bees; honey, too."
+   }
+  },
+  {
+   "name": "other programs: vCard 4.0 PRONOUNS, LANG, CALURI, RELATED, PREF=1; Apple relation labels; a UTC offset is kept as a line",
+   "vcard": "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Jane Doe\r\nN:Doe;Jane;;;\r\nPRONOUNS:she/her\r\nTEL;TYPE=cell;PREF=1:+1 555 0100\r\nEMAIL;PREF=1:jane@example.org\r\nLANG;PREF=1:en-us\r\nLANG;PREF=2:fr\r\nCALURI:https://cal.example/jane\r\nRELATED;TYPE=spouse;VALUE=text:John Doe\r\nRELATED;TYPE=friend;VALUE=text:Kim\r\nRELATED;TYPE=colleague;VALUE=text:Pat\r\nRELATED:urn:uuid:03a0e51f-d1aa-4385-8a53-e29025acd8af\r\nitem1.X-ABRELATEDNAMES:Mary\r\nitem1.X-ABLabel:_$!<Mother>!$_\r\nitem2.X-ABRELATEDNAMES:Sam\r\nitem2.X-ABLabel:_$!<Brother>!$_\r\nTZ:-05:00\r\nEND:VCARD\r\n",
+   "out": {
+    "n": {
+     "f": "Doe",
+     "g": "Jane",
+     "pr": "she/her"
+    },
+    "p": [
+     {
+      "t": "Mobile",
+      "n": "+1 555 0100",
+      "pf": true
+     }
+    ],
+    "m": [
+     {
+      "t": "Home",
+      "a": "jane@example.org"
+     }
+    ],
+    "lg": [
+     {
+      "c": "en-US"
+     },
+     {
+      "c": "fr"
+     }
+    ],
+    "bk": [
+     {
+      "u": "https://cal.example/jane"
+     }
+    ],
+    "rl": [
+     {
+      "t": "Partner",
+      "nm": "John Doe"
+     },
+     {
+      "t": "Friend",
+      "nm": "Kim"
+     },
+     {
+      "t": "Custom",
+      "l": "colleague",
+      "nm": "Pat"
+     },
+     {
+      "t": "Parent",
+      "nm": "Mary"
+     },
+     {
+      "t": "Sibling",
+      "nm": "Sam"
+     }
+    ],
+    "raw": [
+     "RELATED:urn:uuid:03a0e51f-d1aa-4385-8a53-e29025acd8af",
+     "TZ:-05:00"
+    ]
+   }
+  }
+ ],
+ "simple": [
+  {
+   "name": "Simple, two different nicknames: the per-group editor, both kept after the save",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "Frau M.",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333"
+   ],
+   "perGroup": true,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "Frau M.",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "44444444-4444-4444-8444-444444444444",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "Frau M.",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, two forms of address: the per-group editor, kept",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333"
+   ],
+   "perGroup": true,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "44444444-4444-4444-8444-444444444444",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     },
+     {
+      "v": "formal",
+      "g": [
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, one nickname and form of address seen by every ordinary group: a save changes nothing; a group created on Simple joins them",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "formal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "formal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222",
+       "33333333-3333-4333-8333-333333333333"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "formal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222",
+       "33333333-3333-4333-8333-333333333333"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, nothing set: one value, nothing added",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    }
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    }
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "created": {
+    "n": {
+     "g": "Anna"
+    }
+   }
+  },
+  {
+   "name": "Simple, one nickname seen by one group only (set on Advanced): the save does not widen it, a new group does not join it",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Bobby",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Bobby",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "newGroup": "44444444-4444-4444-8444-444444444444",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Bobby",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, nickname seen by every ordinary group, form of address by one: only the nickname gets the new group",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222",
+       "33333333-3333-4333-8333-333333333333"
+      ]
+     }
+    ],
+    "ad": [
+     {
+      "v": "informal",
+      "g": [
+       "11111111-1111-4111-8111-111111111111"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, a new team group: never joins the nickname",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "newGroupKind": "team",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, a new public group: never joins the nickname",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "newGroupKind": "public",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Simple, a new request group: never joins the nickname",
+   "profile": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "groups": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+   ],
+   "perGroup": false,
+   "saved": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   },
+   "newGroup": "33333333-3333-4333-8333-333333333333",
+   "newGroupKind": "request",
+   "created": {
+    "n": {
+     "g": "Anna"
+    },
+    "nn": [
+     {
+      "v": "Annie",
+      "g": [
+       "11111111-1111-4111-8111-111111111111",
+       "22222222-2222-4222-8222-222222222222"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "plainGroups: not the team's group, no public page, no company request group",
+   "records": [
+    {
+     "u": "11111111-1111-4111-8111-111111111111",
+     "n": "Family",
+     "d": true
+    },
+    {
+     "u": "22222222-2222-4222-8222-222222222222",
+     "n": "The Monster team",
+     "t": 1
+    },
+    {
+     "u": "33333333-3333-4333-8333-333333333333",
+     "n": "Web",
+     "pub": "5b0c3d6e-1f2a-4b3c-8d4e-5f6a7b8c9d0e"
+    },
+    {
+     "u": "44444444-4444-4444-8444-444444444444",
+     "n": "Shop",
+     "br": "r-123"
+    }
+   ],
+   "plain": [
+    "11111111-1111-4111-8111-111111111111"
+   ]
+  }
+ ]
+}

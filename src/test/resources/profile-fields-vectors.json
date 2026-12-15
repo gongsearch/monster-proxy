@@ -1,5 +1,5 @@
 {
- "_": "More profile fields (docs/profile-fields-draft.md). clean: cleanProfile, validate, normalize applied to 'in' (no new ids); 'out' is the result with empty values (empty lists, empty name object fields) left out, the name object always present; 'refused': validate refuses the profile. view: renderView(profile, group) as canonical JSON (no photo). links: the recipient link of §2 for list k, type t, value v (null: no link). vcard: each line (unfolded, without CRLF) appears in the vCard 3.0 written for the profile; dates are written as BDAY is (VALUE=date, or X-APPLE-OMIT-YEAR=1604:1604-MM-DD without a year); a TYPE parameter value containing ; : or , is put in double quotes (double quotes removed). iban: normalised (upper case, spaces and hyphens out) and checked (§1).",
+ "_": "More profile fields (docs/profile-fields-draft.md). clean: cleanProfile, validate, normalize applied to 'in' (no new ids); 'out' is the result with empty values (empty lists, empty name object fields) left out, the name object always present; 'refused': validate refuses the profile. view: renderView(profile, group) as canonical JSON (no photo). links: the recipient link of §2 for list k, type t, value v (null: no link; since 2026-12-15 a link value of a typed network must be on its host, and no link has a user name, password, control or bidi characters). vcard: each line (unfolded, without CRLF) appears in the vCard 3.0 written for the profile; dates are written as BDAY is (VALUE=date, or X-APPLE-OMIT-YEAR=1604:1604-MM-DD without a year); a TYPE parameter value containing ; : or , is put in double quotes (double quotes removed). iban: normalised (upper case, spaces and hyphens out) and checked (§1).",
  "clean": [
   {
    "name": "private profile with every new field",
@@ -1477,6 +1477,60 @@
    "t": "Custom",
    "v": "https://ko-fi.com/anna",
    "url": null
+  },
+  {
+   "k": "sm",
+   "t": "GitHub",
+   "v": "https://github.com@evil.example/x",
+   "url": null,
+   "note": "added 2026-12-15 (K16): a user name hides the real host"
+  },
+  {
+   "k": "sm",
+   "t": "GitHub",
+   "v": "https://evil.example/anna",
+   "url": null,
+   "note": "added 2026-12-15 (K16): a typed network's link must go to its host"
+  },
+  {
+   "k": "sm",
+   "t": "GitHub",
+   "v": "https://github.com/anna",
+   "url": "https://github.com/anna"
+  },
+  {
+   "k": "sm",
+   "t": "LinkedIn",
+   "v": "https://de.linkedin.com/in/anna",
+   "url": "https://de.linkedin.com/in/anna",
+   "note": "a subdomain of the network's host"
+  },
+  {
+   "k": "sm",
+   "t": "X",
+   "v": "https://twitter.com/anna",
+   "url": "https://twitter.com/anna"
+  },
+  {
+   "k": "sm",
+   "t": "Custom",
+   "v": "https://shop.example/‮gpj.exe",
+   "url": null,
+   "note": "added 2026-12-15 (K16): bidi controls"
+  },
+  {
+   "k": "sm",
+   "t": "Custom",
+   "v": "https://user:pw@host.example/",
+   "url": null,
+   "note": "added 2026-12-15 (K16): user name and password"
+  },
+  {
+   "k": "sm",
+   "t": "Mastodon",
+   "v": "https://any.example/@anna",
+   "url": "https://any.example/@anna",
+   "note": "Mastodon: any host (federated)"
   }
  ],
  "vcard": [

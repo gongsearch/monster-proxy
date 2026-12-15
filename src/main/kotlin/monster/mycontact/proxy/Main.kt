@@ -28,7 +28,7 @@ import kotlin.system.exitProcess
  * MONSTER_PROXY_LISTEN must agree when both are given.
  */
 object Main {
-    const val VERSION = "0.5.0"
+    const val VERSION = "0.6.0"
     const val HTTP_PORT = 8380
     const val LDAP_PORT = 3890
 

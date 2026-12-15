@@ -111,4 +111,61 @@ class VCardsTest {
             assertEquals("Annie", back.getString("nk"))
         }
     }
+
+    @Test
+    fun publicKeys() {
+        // API docs/pgp-keys-draft.md §4, the proxy's own copy of dev/pgp-vectors.json
+        val v = JSONObject(VCardsTest::class.java.getResource("/pgp-vectors.json")!!.readText()).getJSONObject("vcard")
+        val w = v.getJSONObject("write")
+        val profile = JSONObject().put("n", JSONObject().put("g", "Ann")).put("pk", w.getJSONArray("entries"))
+        for ((version, expected) in listOf("3.0" to w.getJSONObject("lines").getJSONArray("3.0"), "4.0" to w.getJSONObject("lines").getJSONArray("4.0"))) {
+            val lines = unfolded(VCards.toVcard(profile, "u", emptyList(), null, version)).split("\r\n").filter { it.startsWith("key") }
+            assertEquals(version, (0 until expected.length()).map { expected.getString(it) }, lines)
+            // read back with the app's code: the same keys
+            val back = monster.mycontact.android.e2e.Vcard.parseVcards(VCards.toVcard(profile, "u", emptyList(), null, version)).contacts.single()
+            val fps = (0 until back.getJSONArray("pk").length()).map { back.getJSONArray("pk").getJSONObject(it).getString("fp") }
+            assertEquals(version, (0 until w.getJSONArray("entries").length()).map { w.getJSONArray("entries").getJSONObject(it).getString("fp") }, fps)
+        }
+        val read = v.getJSONArray("read")
+        for (i in 0 until read.length()) {
+            val c = read.getJSONObject(i)
+            val contact = monster.mycontact.android.e2e.Vcard.parseVcards(c.getString("card")).contacts.single()
+            val got = contact.optJSONArray("pk") ?: org.json.JSONArray()
+            assertEquals(c.getString("name"), c.getJSONArray("pk").length(), got.length())
+            for (j in 0 until got.length()) assertEquals(c.getString("name"), c.getJSONArray("pk").getJSONObject(j).getString("fp"), got.getJSONObject(j).getString("fp"))
+        }
+    }
+
+    /**
+     * Addressing, business and family fields (API docs/profile-more-draft.md §3, §7): the lines of the proxy's own copy
+     * of dev/profile-more-vectors.json in 3.0, the 4.0 properties, and what the shared Vcard reads back of both.
+     */
+    @Test
+    fun profileMore() {
+        val v = JSONObject(VCardsTest::class.java.getResource("/profile-more-vectors.json")!!.readText())
+        for (i in 0 until v.getJSONArray("vcard").length()) {
+            val case = v.getJSONArray("vcard").getJSONObject(i)
+            val profile = case.getJSONObject("profile")
+            val lines = unfolded(VCards.toVcard(profile, "u", emptyList(), null)).split("\r\n")
+            for (j in 0 until case.getJSONArray("lines").length()) {
+                val line = case.getJSONArray("lines").getString(j)
+                assertTrue(line + "\n" + lines.joinToString("\n"), line in lines)
+            }
+            for (j in 0 until case.getJSONArray("absent").length()) {
+                val start = case.getJSONArray("absent").getString(j)
+                assertFalse(start, lines.any { it.startsWith(start) })
+            }
+            val v4 = unfolded(VCards.toVcard(profile, "u", emptyList(), null, "4.0")).split("\r\n")
+            for (line in listOf("PRONOUNS:she/her", "TEL;TYPE=home,voice;PREF=1:+49 30 1234567", "TZ:Europe/Berlin", "LANG;PREF=1;X-LEVEL=native:de",
+                "LANG;PREF=3;X-LEVEL=basic:pt-BR", "book1.CALURI:https://cal.example/anna", "RELATED;TYPE=spouse;VALUE=text:Max Muster",
+                "RELATED;TYPE=kin;VALUE=text:Tom")) assertTrue(line + "\n" + v4.joinToString("\n"), line in v4)
+            for (card in listOf(VCards.toVcard(profile, "u", emptyList(), null), VCards.toVcard(profile, "u", emptyList(), null, "4.0"))) {
+                val back = monster.mycontact.android.e2e.Vcard.parseVcards(card).contacts.single()
+                for (list in listOf("lg", "bk", "tx", "rl", "wl", "sz")) assertEquals(list, profile.getJSONArray(list).length(), back.getJSONArray(list).length())
+                assertEquals("she/her", back.getJSONObject("n").getString("pr"))
+                assertEquals("Europe/Berlin", back.getJSONObject("rh").getString("tz"))
+                assertTrue(back.getJSONArray("p").getJSONObject(1).optBoolean("pf"))
+            }
+        }
+    }
 }

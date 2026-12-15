@@ -40,13 +40,13 @@ change it); the status page shows it ("may change own contacts" or "read only").
 
 ## Run
 
-    java -jar monster-proxy-0.5.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
+    java -jar monster-proxy-0.6.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
 
 Then open the status page **http://127.0.0.1:8380/**, log in with user `admin` and the admin password, paste the
 proxy key and choose the address books. Two passwords are made at the first start:
 
-    java -jar monster-proxy-0.5.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
-    java -jar monster-proxy-0.5.0-all.jar password        # the local password for your programs (<state>/local-password)
+    java -jar monster-proxy-0.6.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
+    java -jar monster-proxy-0.6.0-all.jar password        # the local password for your programs (<state>/local-password)
 
 The **local password reads** contacts (CardDAV, LDAP, the desk phone files, from this computer), and changes your own
 contacts over CardDAV only if you switch that on (see [Writing own contacts](#writing-own-contacts)); it never opens
@@ -86,7 +86,7 @@ e.g. `monster-proxy page --state ~/.local/state/monster-proxy`.
 it needs `dpkg-deb` and `fakeroot`. `TYPE=rpm sh packaging/deb.sh` builds an `.rpm` (needs `rpmbuild`). The command it
 runs:
 
-    jpackage --type deb --name monster-proxy --app-version 0.5.0 --input <dir with monster-proxy.jar> \
+    jpackage --type deb --name monster-proxy --app-version 0.6.0 --input <dir with monster-proxy.jar> \
       --main-jar monster-proxy.jar --main-class monster.mycontact.proxy.Main --install-dir /opt \
       --add-modules java.base,java.net.http,java.xml,java.logging,java.naming,java.security.sasl,java.management,jdk.httpserver,jdk.crypto.ec,jdk.unsupported,java.sql
 
@@ -103,14 +103,14 @@ the `.msi`, and `SHA256SUMS`. Each file has a build provenance attestation; chec
 
 ### Docker
 
-    sh docker/build.sh                                    # builds monster-proxy:0.5.0 locally
-    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.5.0
+    sh docker/build.sh                                    # builds monster-proxy:0.6.0 locally
+    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.6.0
 
 With `--network host` it listens on the host's 127.0.0.1 (nothing else to set). Without host networking (bridged), opt
 in to container mode and publish the ports on 127.0.0.1 only:
 
     docker run -d --name monster-proxy -v monster-proxy:/data -e MONSTER_PROXY_LISTEN=0.0.0.0 -e MONSTER_PROXY_CONTAINER=1 \
-      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.5.0
+      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.6.0
 
 Then the host's clients reach the proxy from the container's default gateway; that address (and only that one, read
 from the container's routing table at start) counts as "this computer" for the status page and the local password,
@@ -248,7 +248,7 @@ or `MONSTER_API_KEY`); one state folder per instance, in one mode.
 From the bridge image: stop it, copy its volume into the proxy's state folder (or mount it as `/data`), and start the
 proxy with the same env file (`MONSTER_API_KEY`, `MONSTER_BRIDGE_TOKEN`, `MONSTER_URL`):
 
-    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.5.0
+    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.6.0
 
 Your systems keep calling the same endpoints with the same token. (Both images run as the user `monster` and keep
 the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.0 -p 127.0.0.1:8080:8080
@@ -300,7 +300,7 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
 ## Build from source
 
 In the app repository: `sh ./gradlew :monster-proxy:test :monster-proxy:fatJar`
-(`monster-proxy/build/libs/monster-proxy-0.5.0-all.jar`). In the public repository: `./gradlew build`.
+(`monster-proxy/build/libs/monster-proxy-0.6.0-all.jar`). In the public repository: `./gradlew build`.
 
 The proxy is built on the company library [monster-business](https://github.com/gongsearch/monster-business)
 (the app's shared e2e code, the rollback marks) plus the app's own-contact files (`e2e/Own.kt`, `e2e/Vcard.kt`,

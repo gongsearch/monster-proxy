@@ -1,7 +1,9 @@
 package monster.mycontact.proxy
 
+import monster.mycontact.android.e2e.Contact
 import monster.mycontact.android.e2e.Geo
 import monster.mycontact.android.e2e.Json
+import monster.mycontact.android.e2e.PublicKeys
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -22,22 +24,14 @@ object VCards {
 
     private fun join(separator: String, vararg values: String) = values.filter { it.isNotEmpty() }.joinToString(separator)
 
-    /** Without control characters other than the line break (escaped by esc): none can end a line or a card early. */
-    private fun controlFree(v: String): String {
-        val out = StringBuilder(v.length)
-        for (ch in v) if (ch == '\n' || (ch.code >= 0x20 && ch.code != 0x7f && ch.code != 0x85 && ch != ' ' && ch != ' ')) out.append(ch)
-        return out.toString()
-    }
+    /** Without control characters other than the line break (escaped by esc), separators and bidi controls (the app's Vcard, K6). */
+    private fun controlFree(v: String): String = monster.mycontact.android.e2e.Vcard.controlFree(v)
 
     fun esc(v: String?): String = controlFree((v ?: "").replace("\r\n", "\n").replace('\r', '\n'))
         .replace("\\", "\\\\").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
 
-    /** A kept line of an imported card: one line, and not one that ends or starts a card (security review 2026-12-09). */
-    fun safeRawLine(line: String): Boolean {
-        val upper = line.uppercase(Locale.ROOT)
-        return line.isNotEmpty() && controlFree(line) == line && line.indexOf('\n') < 0 &&
-            !upper.startsWith("BEGIN:") && !upper.startsWith("END:") && !upper.startsWith("VERSION:") && !upper.startsWith("PRODID:")
-    }
+    /** A kept line of an imported card: one well-formed property line that neither ends nor starts a card (the app's Vcard, K6). */
+    fun safeRawLine(line: String): Boolean = monster.mycontact.android.e2e.Vcard.safeRawLine(line)
 
     private val BDAY = Regex("^(\\d{4}|-)-\\d{2}-\\d{2}$")
 
@@ -82,7 +76,7 @@ object VCards {
     }
 
     /** The nickname: own contacts keep it in nk, a profile (what others share) in n.nn. */
-    private fun nickname(c: JSONObject): String = s(c, "nk").ifEmpty { s(c.optJSONObject("n"), "nn") }
+    private fun nickname(c: JSONObject): String = s(c, "nk").ifEmpty { s(c.optJSONObject("n"), "nn") }.ifEmpty { firstValue(c, "nn") }
 
     /** A parameter value: in double quotes when it holds ; : or , (double quotes cannot be in it). */
     private fun param(value: String): String {
@@ -97,7 +91,7 @@ object VCards {
      * Social media, messengers, bank accounts and payment handles (API docs/profile-fields-draft.md §3), as the app's and
      * the web's export write them.
      */
-    private fun writeNewer(c: JSONObject, lines: MutableList<String>) {
+    private fun writeNewer(c: JSONObject, lines: MutableList<String>, v4: Boolean = false) {
         for (x in Json.objects(c.optJSONArray("sm"))) {
             if (s(x, "u").isEmpty()) continue
             lines.add("X-SOCIALPROFILE;TYPE=" + param(if (s(x, "t") == "Custom") s(x, "l") else s(x, "t").lowercase(Locale.ROOT)) + ":" + esc(s(x, "u")))
@@ -109,7 +103,7 @@ object VCards {
                 "Matrix" -> "matrix"
                 else -> "x-apple"
             }
-            lines.add("IMPP;X-SERVICE-TYPE=" + param(typeName(x)) + ":" + scheme + ":" + esc(s(x, "h")))
+            lines.add("IMPP;X-SERVICE-TYPE=" + param(typeName(x)) + pref(x, v4) + ":" + scheme + ":" + esc(s(x, "h")))
         }
         var bank = 0
         for (b in Json.objects(c.optJSONArray("ba"))) {
@@ -130,6 +124,90 @@ object VCards {
                 else -> lines.addAll(listOf("pay$pay.X-PAYMENT:" + esc(s(x, "v")), "pay$pay.X-ABLabel:" + esc(s(x, "l"))))
             }
         }
+    }
+
+    /** The preferred entry (docs/profile-more-draft.md §3): 4.0 PREF=1, 3.0 TYPE=pref. */
+    private fun pref(e: JSONObject, v4: Boolean): String = if (e.optBoolean("pf")) (if (v4) ";PREF=1" else ";TYPE=pref") else ""
+
+    /** The value of a per-group list (nn, ad) for the whole profile: its first entry's. */
+    private fun firstValue(c: JSONObject, list: String): String = s(c.optJSONArray(list)?.optJSONObject(0), "v")
+
+    private val RELATION_LABELS = mapOf("Partner" to "_\$!<Partner>!\$_", "Child" to "_\$!<Child>!\$_", "Parent" to "_\$!<Parent>!\$_",
+        "Sibling" to "_\$!<Sibling>!\$_", "Friend" to "_\$!<Friend>!\$_", "Relative" to "Relative")
+    private val RELATED_TYPES = mapOf("Partner" to "spouse", "Child" to "child", "Parent" to "parent", "Sibling" to "sibling", "Relative" to "kin", "Friend" to "friend")
+    private val TAX_PROPS = mapOf("VAT" to "X-VAT-ID", "TaxNumber" to "X-TAX-NUMBER", "Register" to "X-REGISTER", "Custom" to "X-BUSINESS-ID")
+
+    /**
+     * Reachability, languages, booking links, business identifiers, relations, wishlist links, sizes (API
+     * docs/profile-more-draft.md §3, §7), as the app's and the web's export write them; 4.0 with its own properties
+     * (TZ, LANG;PREF=n, CALURI, RELATED). The away notice is not written (it is temporary).
+     */
+    private fun writeMore(c: JSONObject, lines: MutableList<String>, v4: Boolean) {
+        val rh = c.optJSONObject("rh")
+        if (s(rh, "tz").isNotEmpty()) lines.add((if (v4) "TZ:" else "TZ;VALUE=text:") + esc(s(rh, "tz")))
+        val hours = Contact.hoursText(rh?.optJSONArray("d"))
+        if (hours.isNotEmpty()) lines.add("X-REACHABLE:" + esc(hours))
+        var lang = 0
+        for (x in Json.objects(c.optJSONArray("lg"))) {
+            if (s(x, "c").isEmpty()) continue
+            lang++
+            val level = if (s(x, "lv") in Contact.LANGUAGE_LEVELS) ";X-LEVEL=" + s(x, "lv") else ""
+            lines.add(if (v4) "LANG;PREF=$lang$level:" + esc(s(x, "c")) else "X-LANG$level:" + esc(s(x, "c")))
+        }
+        var book = 0
+        for (b in Json.objects(c.optJSONArray("bk"))) {
+            if (s(b, "u").isEmpty()) continue
+            book++
+            lines.add("book$book." + (if (v4) "CALURI:" else "X-CALURI:") + esc(s(b, "u")))
+            if (s(b, "l").isNotEmpty()) lines.add("book$book.X-ABLabel:" + esc(s(b, "l")))
+        }
+        var tax = 0
+        for (x in Json.objects(c.optJSONArray("tx"))) {
+            val prop = TAX_PROPS[s(x, "t")]
+            if (s(x, "v").isEmpty() || prop == null) continue
+            tax++
+            lines.add("tax$tax.$prop" + (if (s(x, "t") == "TaxNumber" && Regex("^[A-Z]{2}$").matches(s(x, "co"))) ";X-COUNTRY=" + s(x, "co") else "") + ":" + esc(s(x, "v")))
+            if (s(x, "l").isNotEmpty() && (s(x, "t") == "Register" || s(x, "t") == "Custom")) lines.add("tax$tax.X-ABLabel:" + esc(s(x, "l")))
+        }
+        var rel = 0
+        for (r in Json.objects(c.optJSONArray("rl"))) {
+            if (s(r, "nm").isEmpty()) continue
+            if (v4) {
+                // a custom relation keeps its label as an Apple label of its item
+                val type = RELATED_TYPES[s(r, "t")]
+                if (type != null) lines.add("RELATED;TYPE=$type;VALUE=text:" + esc(s(r, "nm")))
+                else {
+                    rel++
+                    lines.add("rel$rel.RELATED;VALUE=text:" + esc(s(r, "nm")))
+                    lines.add("rel$rel.X-ABLabel:" + esc(s(r, "l")))
+                }
+                continue
+            }
+            rel++
+            lines.add("rel$rel.X-ABRELATEDNAMES:" + esc(s(r, "nm")))
+            lines.add("rel$rel.X-ABLabel:" + esc(if (s(r, "t") == "Custom") s(r, "l") else RELATION_LABELS[s(r, "t")] ?: s(r, "t")))
+        }
+        var wish = 0
+        for (w in Json.objects(c.optJSONArray("wl"))) {
+            if (s(w, "u").isEmpty()) continue
+            wish++
+            lines.add("wish$wish.URL:" + esc(s(w, "u")))
+            lines.add("wish$wish.X-ABLabel:" + esc(if (s(w, "l").isNotEmpty()) "Wishlist: " + s(w, "l") else "Wishlist"))
+        }
+        for (x in Json.objects(c.optJSONArray("sz"))) {
+            if (s(x, "v").isEmpty()) continue
+            lines.add("X-SIZE;TYPE=" + param(if (s(x, "t") == "Custom") s(x, "l") else s(x, "t").lowercase(Locale.ROOT)) +
+                (if (s(x, "sy").isNotEmpty()) ";X-SYSTEM=" + param(s(x, "sy")) else "") + ":" + esc(s(x, "v")))
+        }
+    }
+
+    /**
+     * Public keys and certificates (API docs/pgp-keys-draft.md §4) in the item group keyN (N from 1, every entry): KEY
+     * with the key (3.0 ENCODING=b, 4.0 a data: URI), else with its link, and X-PGP-FINGERPRINT.
+     */
+    private fun writeKeys(c: JSONObject, lines: MutableList<String>, v4: Boolean) {
+        // the app's Vcard.keyLines (as the web's): only the key shown, under its computed fingerprint (K1, K10)
+        lines.addAll(monster.mycontact.android.e2e.Vcard.keyLines(Json.objects(c.optJSONArray(PublicKeys.LIST)), v4))
     }
 
     /** A date's parameters and value as BDAY is written for the version: 4.0 basic format, 3.0 VALUE=date or Apple's year 1604. */
@@ -160,6 +238,10 @@ object VCards {
         lines.add("N:" + listOf("f", "g", "m", "p", "s").joinToString(";") { esc(s(n, it)) })
         if (v4 && company.isNotEmpty()) lines.add("KIND:org")
         if (nickname(c).isNotEmpty()) lines.add("NICKNAME:" + esc(nickname(c)))
+        // how to address the person (docs/profile-more-draft.md §3)
+        if (s(n, "pr").isNotEmpty()) lines.add((if (v4) "PRONOUNS:" else "X-PRONOUNS:") + esc(s(n, "pr")))
+        val form = s(n, "ad").ifEmpty { firstValue(c, "ad") }
+        if (form in Contact.ADDRESS_FORMS) lines.add("X-FORM-OF-ADDRESS:$form")
         if (s(n, "pg").isNotEmpty()) lines.add("X-PHONETIC-FIRST-NAME:" + esc(s(n, "pg")))
         if (s(n, "pf").isNotEmpty()) lines.add("X-PHONETIC-LAST-NAME:" + esc(s(n, "pf")))
         val org = first(c, "o")
@@ -168,25 +250,34 @@ object VCards {
         if (s(org, "ti").isNotEmpty()) lines.add("TITLE:" + esc(s(org, "ti")))
         if (company.isNotEmpty()) lines.add("X-ABShowAs:COMPANY")
         var item = 0
-        fun custom(prop: String, label: String) {
+        // a custom entry: TYPE=pref / PREF=1 goes before the value
+        fun custom(prop: String, label: String, e: JSONObject? = null) {
             item++
-            lines.add("item$item.$prop")
+            val p = if (e == null) prop else prop.substringBefore(':') + pref(e, v4) + ":" + prop.substringAfter(':')
+            lines.add("item$item.$p")
             lines.add("item$item.X-ABLabel:" + esc(label))
         }
         fun types(t: String) = if (v4) t.lowercase(Locale.ROOT) else t
+        // the preferred entry: 3.0 ",pref" in TYPE, 4.0 PREF=1 (docs/profile-more-draft.md §3)
+        fun typePref(e: JSONObject) = if (!e.optBoolean("pf")) "" else if (v4) ";PREF=1" else ",pref"
+        // Invoice: TYPE=x-invoice
+        fun place(t: String, other: String) = when (t) {
+            "Invoice" -> "x-invoice"
+            else -> types(other)
+        }
         for (p in Json.objects(c.optJSONArray("p"))) {
-            if (s(p, "t") == "Custom") custom("TEL:" + esc(s(p, "n")), s(p, "l"))
-            else lines.add("TEL;TYPE=" + types(PHONE_TYPES[s(p, "t")] ?: "VOICE") + ":" + esc(s(p, "n")))
+            if (s(p, "t") == "Custom") custom("TEL:" + esc(s(p, "n")), s(p, "l"), p)
+            else lines.add("TEL;TYPE=" + types(PHONE_TYPES[s(p, "t")] ?: "VOICE") + typePref(p) + ":" + esc(s(p, "n")))
         }
         for (m in Json.objects(c.optJSONArray("m"))) {
             if (s(m, "a").isEmpty()) continue // an individual address not given to this account
-            if (s(m, "t") == "Custom") custom("EMAIL:" + esc(s(m, "a")), s(m, "l"))
-            else lines.add("EMAIL;TYPE=" + (if (v4) "" else "INTERNET,") + types(if (s(m, "t") == "Work") "WORK" else "HOME") + ":" + esc(s(m, "a")))
+            if (s(m, "t") == "Custom") custom("EMAIL:" + esc(s(m, "a")), s(m, "l"), m)
+            else lines.add("EMAIL;TYPE=" + (if (v4) "" else "INTERNET,") + place(s(m, "t"), if (s(m, "t") == "Work") "WORK" else "HOME") + typePref(m) + ":" + esc(s(m, "a")))
         }
         for (a in Json.objects(c.optJSONArray("a"))) {
             val value = listOf(esc(s(a, "po")), "", esc(s(a, "s")), esc(s(a, "c")), esc(s(a, "r")), esc(s(a, "pc")), esc(s(a, "co"))).joinToString(";")
             if (s(a, "t") == "Custom") custom("ADR:$value", s(a, "l"))
-            else lines.add("ADR;TYPE=" + types(if (s(a, "t") == "Home") "HOME" else "WORK") + ":" + value)
+            else lines.add("ADR;TYPE=" + place(s(a, "t"), if (s(a, "t") == "Home") "HOME" else "WORK") + ":" + value)
         }
         // one position per card: the first address that has one (as the app's and the web's export)
         Json.objects(c.optJSONArray("a")).firstNotNullOfOrNull { Geo.parse(it.optString("ge")) }?.let { (lat, lon) ->
@@ -197,7 +288,9 @@ object VCards {
             if (s(w, "t") == "Custom") custom("URL:" + esc(s(w, "u")), s(w, "l"))
             else lines.add("URL" + (if (s(w, "t") == "Work") ";TYPE=" + types("WORK") else "") + ":" + esc(s(w, "u")))
         }
-        writeNewer(c, lines)
+        writeNewer(c, lines, v4)
+        writeMore(c, lines, v4)
+        writeKeys(c, lines, v4)
         for (cp in Json.objects(c.optJSONArray("cp"))) {
             val label = join(" – ", s(cp, "l").ifEmpty { s(cp, "t") }, s(cp, "nm"))
             if (s(cp, "p").isNotEmpty()) custom("TEL:" + esc(s(cp, "p")), label)
@@ -224,7 +317,9 @@ object VCards {
                 }
             }
         }
-        if (s(c, "nt").isNotEmpty()) lines.add("NOTE:" + esc(s(c, "nt")))
+        // about me (n.ab), then an own contact's note after an empty line
+        val note = listOf(s(n, "ab"), s(c, "nt")).filter { it.isNotEmpty() }.joinToString("\n\n")
+        if (note.isNotEmpty()) lines.add("NOTE:" + esc(note))
         if (categories.isNotEmpty()) lines.add("CATEGORIES:" + categories.joinToString(",") { esc(it) })
         var hasUid = false
         for (line in Json.strings(c.optJSONArray("raw") ?: JSONArray())) {

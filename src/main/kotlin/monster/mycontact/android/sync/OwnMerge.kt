@@ -9,8 +9,8 @@ import org.json.JSONObject
  */
 object OwnMerge {
 
-    private val LISTS = listOf("p", "m", "a", "w", "o", "e", "sm", "im", "ba", "pa")
-    private val FIELDS = listOf("n", "nk", "nt", "lk", "raw", "ph") + LISTS
+    private val LISTS = listOf("p", "m", "a", "w", "o", "e", "sm", "im", "ba", "pa", monster.mycontact.android.e2e.PublicKeys.LIST, "lg", "bk", "tx", "rl", "wl", "sz")
+    private val FIELDS = listOf("n", "nk", "nt", "lk", "raw", "ph", "rh") + LISTS
 
     /** Digits without "00" or a leading trunk "0": "+49 40 5550" -> "49405550", "040 5550" -> "405550". */
     fun phoneKey(number: String?): String? {
@@ -58,6 +58,15 @@ object OwnMerge {
         "im" -> e.optString("t") + "|" + norm(e.optString("h"))
         "ba" -> monster.mycontact.android.e2e.Contact.normalizeIban(e.optString("ib")).ifEmpty { e.toString() }
         "pa" -> e.optString("t") + "|" + norm(e.optString("v"))
+        // a key is the same key by its fingerprint
+        monster.mycontact.android.e2e.PublicKeys.LIST -> monster.mycontact.android.e2e.PublicKeys.normalizeFp(e.optString("fp")).ifEmpty { e.toString() }
+        // docs/profile-more-draft.md: languages by code, links by address, identifiers by type and value, relations by
+        // type, label and name, sizes by type and label
+        "lg" -> e.optString("c").lowercase()
+        "bk", "wl" -> norm(e.optString("u"))
+        "tx" -> e.optString("t") + "|" + monster.mycontact.android.e2e.Contact.normalizeVat(e.optString("v"))
+        "rl" -> listOf(e.optString("t"), e.optString("l"), norm(e.optString("nm"))).joinToString("|")
+        "sz" -> e.optString("t") + "|" + e.optString("l")
         else -> e.toString()
     }
 
@@ -74,6 +83,7 @@ object OwnMerge {
         extra.optJSONObject("n")?.let { en -> en.keys().forEach { k -> if (n.optString(k).isEmpty()) n.put(k, en.optString(k)) } }
         if (n.length() > 0) out.put("n", n)
         if (out.optString("nk").isEmpty() && extra.optString("nk").isNotEmpty()) out.put("nk", extra.optString("nk"))
+        if (!out.has("rh") && extra.has("rh")) out.put("rh", extra.get("rh"))
         if (!out.has("ph") && extra.has("ph") && !out.has("lk")) out.put("ph", extra.get("ph"))
         // the image of a vCard being imported (Vcard.parseVcards): stored by the save if the contact has no photo
         if (!out.has("ph") && !out.has("photo") && extra.has("photo") && !out.has("lk")) out.put("photo", extra.get("photo"))
@@ -95,6 +105,7 @@ object OwnMerge {
     fun withoutShared(own: JSONObject, shared: JSONObject): JSONObject {
         val out = copy(own)
         out.remove("n")
+        if (shared.has("rh")) out.remove("rh")
         val cp = shared.optJSONArray("cp").objs()
         for (list in LISTS) {
             val have = shared.optJSONArray(list).objs().toMutableList()
@@ -107,7 +118,7 @@ object OwnMerge {
     }
 
     fun hasOwnData(c: JSONObject): Boolean =
-        c.optString("nk").isNotEmpty() || c.optString("nt").isNotEmpty() || LISTS.any { (c.optJSONArray(it)?.length() ?: 0) > 0 } ||
+        c.optString("nk").isNotEmpty() || c.optString("nt").isNotEmpty() || c.has("rh") || LISTS.any { (c.optJSONArray(it)?.length() ?: 0) > 0 } ||
             (c.optJSONArray("raw")?.length() ?: 0) > 0
 
     private fun same(a: Any?, b: Any?): Boolean = canonical(a) == canonical(b)
