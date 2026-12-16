@@ -10,6 +10,8 @@ import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.ExtensionsGenerator
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
 import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.KeyPurposeId
@@ -151,8 +153,12 @@ class Tls(val chain: List<X509Certificate>, val key: PrivateKey, val source: Str
             gen.initialize(2048)
             val pair = gen.generateKeyPair()
             val now = System.currentTimeMillis()
-            val host = names.firstOrNull { !isIp(it) } ?: "monster-proxy"
-            val subject = X500Name("CN=monster-proxy $host,O=mycontact.monster local proxy")
+            // only names a certificate can carry: an odd machine name (other characters, too long) must not stop the
+            // proxy from making its certificate
+            val usable = names.filter { isIp(it) || HOST_NAME.matches(it) }
+            val host = usable.firstOrNull { !isIp(it) } ?: "monster-proxy"
+            val subject = X500NameBuilder(BCStyle.INSTANCE).addRDN(BCStyle.CN, "monster-proxy $host".take(64))
+                .addRDN(BCStyle.O, "mycontact.monster local proxy").build()
             val sha256Rsa = AlgorithmIdentifier(PKCSObjectIdentifiers.sha256WithRSAEncryption, DERNull.INSTANCE)
             val tbs = V3TBSCertificateGenerator()
             tbs.setSerialNumber(ASN1Integer(BigInteger(127, SecureRandom()).add(BigInteger.ONE)))
@@ -162,8 +168,9 @@ class Tls(val chain: List<X509Certificate>, val key: PrivateKey, val source: Str
             tbs.setEndDate(Time(Date(now + 10L * 365 * 86_400_000L)))
             tbs.setSubjectPublicKeyInfo(SubjectPublicKeyInfo.getInstance(pair.public.encoded))
             tbs.setSignature(sha256Rsa)
-            val sans = (listOf("localhost", "127.0.0.1", "::1") + names).distinct().map {
-                if (isIp(it)) GeneralName(GeneralName.iPAddress, it) else GeneralName(GeneralName.dNSName, it)
+            val sans = (listOf("localhost", "127.0.0.1", "::1") + usable).distinct().mapNotNull {
+                // an address form the encoder does not take is left out, never an error
+                runCatching { if (isIp(it)) GeneralName(GeneralName.iPAddress, it) else GeneralName(GeneralName.dNSName, it) }.getOrNull()
             }
             val ext = ExtensionsGenerator()
             ext.addExtension(Extension.basicConstraints, true, BasicConstraints(false))
@@ -225,6 +232,9 @@ class Tls(val chain: List<X509Certificate>, val key: PrivateKey, val source: Str
         } catch (_: Exception) {
             false
         }
+
+        /** A host name as a certificate takes it: letters, digits, hyphens and dots, at most 253 characters. */
+        private val HOST_NAME = Regex("^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
         private fun isIp(s: String) = s.contains(':') || Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
 

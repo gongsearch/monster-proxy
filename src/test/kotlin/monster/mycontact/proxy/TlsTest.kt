@@ -41,6 +41,17 @@ class TlsTest {
     }
 
     @Test
+    fun oddMachineNames() {
+        // names a certificate cannot carry are left out; the certificate is made all the same
+        val dir = java.nio.file.Files.createTempDirectory("tls-odd").toFile()
+        val t = Tls.make(dir, listOf("bad name_with,odd=chars+", "fe80::1%lo0", "x".repeat(300), "ok-host", "10.0.0.7"))
+        assertTrue(t.dnsNames().containsAll(listOf("localhost", "ok-host")))
+        assertTrue(t.dnsNames().none { it.contains(' ') || it.length > 253 })
+        assertTrue(t.certificate.subjectAlternativeNames.any { it[0] == 7 && it[1] == "10.0.0.7" })
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun selfSigned() {
         val t = Tls.make(dir, listOf("monster-box", "monster-box.local", "192.168.1.2"))
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(File(dir, Tls.KEY).toPath())))

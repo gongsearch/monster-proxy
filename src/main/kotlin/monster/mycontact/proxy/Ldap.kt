@@ -65,6 +65,17 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         open.remove(connection)?.let { h -> perAddress.compute(h.addressKey) { _, n -> if (n == null || n <= 1) null else n - 1 } }
     }
 
+    /**
+     * Frees the slots of connections that are over without the library having said so (its reader thread ended, or
+     * its socket is closed): the count of an address must not depend on a callback arriving.
+     */
+    private fun sweep() {
+        for (c in open.keys) {
+            val over = c.state == Thread.State.TERMINATED || runCatching { c.socket?.isClosed != false }.getOrDefault(true)
+            if (over) release(c)
+        }
+    }
+
     /** Listens on [address]; with [ssl] as LDAPS. Returns the port. */
     @Synchronized
     fun start(address: String, port: Int, ssl: javax.net.ssl.SSLContext? = null): Int {
@@ -103,6 +114,7 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
      * ones idle for [IDLE_MINUTES].
      */
     internal fun reap(now: Long = System.currentTimeMillis()) {
+        sweep()
         for ((c, h) in open) {
             val limit = if (h.bound) IDLE_MINUTES * 60_000L else BIND_SECONDS * 1000L
             if (now - h.lastActivity > limit) runCatching { c.close() }
@@ -117,8 +129,11 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         override fun newInstance(connection: LDAPListenerClientConnection): LDAPListenerRequestHandler {
             val remote = connection.socket?.inetAddress
             val key = Limiter.key(remote)
+            val cap = if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS
+            // at the cap: first drop the ones that are over already, so ended connections never lock an address out
+            if ((perAddress[key] ?: 0) >= cap) sweep()
             val count = perAddress.merge(key, 1, Int::plus) ?: 1
-            if (count > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
+            if (count > cap) {
                 perAddress.compute(key) { _, n -> if (n == null || n <= 1) null else n - 1 }
                 throw LDAPException(ResultCode.BUSY, "Too many connections from this address")
             }
