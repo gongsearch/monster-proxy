@@ -152,4 +152,26 @@ class StateTest {
         assertEquals(listOf("o-carl.vcf") to emptyList<String>(), again.changes(Fixtures.PERSONAL, again.since(t)!!))
         if (again.since("data:,mcp1-zzz-1") != null) fail("another epoch")
     }
+
+    /** Security review M13 (Windows): the access list made for the state folder names this user only. Not run on Windows. */
+    @Test
+    fun ownerOnlyAccessList() {
+        val d = dir()
+        val lookup = d.toPath().fileSystem.userPrincipalLookupService
+        val me = Files.getOwner(d.toPath())
+        val dirList = State.ownerOnly(setOf(me), directory = true)
+        assertEquals(1, dirList.size)
+        assertEquals(me, dirList[0].principal())
+        assertEquals(java.nio.file.attribute.AclEntryType.ALLOW, dirList[0].type())
+        assertEquals(setOf(java.nio.file.attribute.AclEntryFlag.FILE_INHERIT, java.nio.file.attribute.AclEntryFlag.DIRECTORY_INHERIT), dirList[0].flags())
+        assertTrue(State.ownerOnly(setOf(me), directory = false)[0].flags().isEmpty())
+        // who else a list lets in
+        val other = runCatching { lookup.lookupPrincipalByName("root") }.getOrNull()?.takeIf { it != me } ?: return
+        val open = dirList + java.nio.file.attribute.AclEntry.newBuilder().setType(java.nio.file.attribute.AclEntryType.ALLOW).setPrincipal(other)
+            .setPermissions(java.nio.file.attribute.AclEntryPermission.READ_DATA).build()
+        assertEquals(listOf(other.name), State.strangers(open, setOf(me)))
+        assertTrue(State.strangers(dirList, setOf(me)).isEmpty())
+        // where there is no such list (this system), nothing happens
+        State.restrictAcl(d)
+    }
 }

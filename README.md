@@ -40,13 +40,13 @@ change it); the status page shows it ("may change own contacts" or "read only").
 
 ## Run
 
-    java -jar monster-proxy-0.6.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
+    java -jar monster-proxy-0.7.0-all.jar                 # serve (default), state in ~/.local/state/monster-proxy
 
 Then open the status page **http://127.0.0.1:8380/**, log in with user `admin` and the admin password, paste the
 proxy key and choose the address books. Two passwords are made at the first start:
 
-    java -jar monster-proxy-0.6.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
-    java -jar monster-proxy-0.6.0-all.jar password        # the local password for your programs (<state>/local-password)
+    java -jar monster-proxy-0.7.0-all.jar page            # the status page: address, user admin, admin password (<state>/admin-password)
+    java -jar monster-proxy-0.7.0-all.jar password        # the local password for your programs (<state>/local-password)
 
 The **local password reads** contacts (CardDAV, LDAP, the desk phone files, from this computer), and changes your own
 contacts over CardDAV only if you switch that on (see [Writing own contacts](#writing-own-contacts)); it never opens
@@ -86,7 +86,7 @@ e.g. `monster-proxy page --state ~/.local/state/monster-proxy`.
 it needs `dpkg-deb` and `fakeroot`. `TYPE=rpm sh packaging/deb.sh` builds an `.rpm` (needs `rpmbuild`). The command it
 runs:
 
-    jpackage --type deb --name monster-proxy --app-version 0.6.0 --input <dir with monster-proxy.jar> \
+    jpackage --type deb --name monster-proxy --app-version 0.7.0 --input <dir with monster-proxy.jar> \
       --main-jar monster-proxy.jar --main-class monster.mycontact.proxy.Main --install-dir /opt \
       --add-modules java.base,java.net.http,java.xml,java.logging,java.naming,java.security.sasl,java.management,jdk.httpserver,jdk.crypto.ec,jdk.unsupported,java.sql
 
@@ -103,14 +103,14 @@ the `.msi`, and `SHA256SUMS`. Each file has a build provenance attestation; chec
 
 ### Docker
 
-    sh docker/build.sh                                    # builds monster-proxy:0.6.0 locally
-    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.6.0
+    sh docker/build.sh                                    # builds monster-proxy:0.7.0 locally
+    docker run -d --name monster-proxy --network host -v monster-proxy:/data monster-proxy:0.7.0
 
 With `--network host` it listens on the host's 127.0.0.1 (nothing else to set). Without host networking (bridged), opt
 in to container mode and publish the ports on 127.0.0.1 only:
 
     docker run -d --name monster-proxy -v monster-proxy:/data -e MONSTER_PROXY_LISTEN=0.0.0.0 -e MONSTER_PROXY_CONTAINER=1 \
-      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.6.0
+      -p 127.0.0.1:8380:8380 -p 127.0.0.1:3890:3890 monster-proxy:0.7.0
 
 Then the host's clients reach the proxy from the container's default gateway; that address (and only that one, read
 from the container's routing table at start) counts as "this computer" for the status page and the local password,
@@ -225,7 +225,11 @@ or `MONSTER_API_KEY`); one state folder per instance, in one mode.
   `Authorization: Bearer <MONSTER_BRIDGE_TOKEN>` (at least 32 characters; without it the proxy makes one and shows it
   on the status page). The state folder holds what the bridge's volume holds (`removed.jsonl`, `withdrawn.jsonl`,
   `list-marks.json`, `withdrawn-state.json`): every pull, the proxy's own or a caller's, writes removals and withdrawn
-  values into their logs before they are confirmed.
+  values into their logs before they are confirmed. The bridge speaks plain HTTP, so it stays on 127.0.0.1 whatever
+  `--listen` says; put a reverse proxy with TLS in front of it, or name another address yourself with
+  `--bridge-listen ADDRESS` / `MONSTER_BRIDGE_LISTEN` (then the token and the customers' data cross that network
+  unencrypted; the proxy warns at start). In a container (`MONSTER_PROXY_CONTAINER=1`) it follows
+  `MONSTER_PROXY_LISTEN` as before, the port published on the host's 127.0.0.1.
 - **Customers over CardDAV and LDAP** (a switch on the status page, default on): the address book "Customers"
   (`/dav/books/customers/`, `ou=customers,ou=books,dc=mycontact,dc=monster`), optionally one per data request
   (`dr-<request id>`). Only the fields each customer gave for the request, at their current state. A customer who stops
@@ -248,7 +252,7 @@ or `MONSTER_API_KEY`); one state folder per instance, in one mode.
 From the bridge image: stop it, copy its volume into the proxy's state folder (or mount it as `/data`), and start the
 proxy with the same env file (`MONSTER_API_KEY`, `MONSTER_BRIDGE_TOKEN`, `MONSTER_URL`):
 
-    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.6.0
+    docker run -d --name monster-proxy --network host -v monster-bridge:/data --env-file monster-bridge.env monster-proxy:0.7.0
 
 Your systems keep calling the same endpoints with the same token. (Both images run as the user `monster` and keep
 the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.0 -p 127.0.0.1:8080:8080
@@ -272,6 +276,16 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
   the learnt keys, the rollback marks, the chosen address books and the local password (a new one is made).
 - **State folder.** At start an existing state folder must belong to your user and must not be writable by others
   (else the proxy refuses to start); if it was readable by others it is made 0700 and a warning is printed.
+  On Windows (no such permissions) the folder gets an access list for your user only, inherited by what is made in
+  it, and the files already there get the same; if others had access before, a warning says so. This matters for a
+  folder outside your profile (`--state C:\monster-proxy`); the default folder inside the profile is private anyway.
+  **Not yet tested on Windows:** check once with `icacls <folder>` that only your user is listed, and keep the folder
+  inside your profile if in doubt.
+- **Who gets in from where.** Device passwords from other machines count only while LAN mode is on, and on the plain
+  ports only while those are switched on for the LAN, whatever name the client calls the proxy by. A request too
+  large to read counts as a login attempt like any other. `/health` says only that the proxy runs; the version is on
+  the status page (and in LDAP's root entry after a bind). LDAP messages are at most 8 KiB and filters at most 32
+  levels deep.
 - **Checks as in the app.** The decryption, signature and key-pin checks are the app's own code. Pins the account's
   list does not have yet are kept by the proxy, so a key the server swaps later is refused; so are the mailboxes it
   once saw with an owner-signed key (an unsigned "converted" key is refused for them from then on; the app records
@@ -300,7 +314,7 @@ the volume at mode 700. Without host networking: `-e MONSTER_PROXY_LISTEN=0.0.0.
 ## Build from source
 
 In the app repository: `sh ./gradlew :monster-proxy:test :monster-proxy:fatJar`
-(`monster-proxy/build/libs/monster-proxy-0.6.0-all.jar`). In the public repository: `./gradlew build`.
+(`monster-proxy/build/libs/monster-proxy-0.7.0-all.jar`). In the public repository: `./gradlew build`.
 
 The proxy is built on the company library [monster-business](https://github.com/gongsearch/monster-business)
 (the app's shared e2e code, the rollback marks) plus the app's own-contact files (`e2e/Own.kt`, `e2e/Vcard.kt`,

@@ -119,4 +119,89 @@ class LdapTest {
         assertEquals(3, Ldap.entries(empty).size)
         assertTrue(Ldap.entries(empty).none { it.hasObjectClass("person") })
     }
+
+    private fun len(n: Int): ByteArray = if (n < 128) byteArrayOf(n.toByte()) else {
+        var v = n
+        val b = ArrayList<Byte>()
+        while (v > 0) { b.add(0, (v and 0xff).toByte()); v = v shr 8 }
+        byteArrayOf((0x80 or b.size).toByte()) + b.toByteArray()
+    }
+
+    private fun tlv(tag: Int, value: ByteArray): ByteArray = byteArrayOf(tag.toByte()) + len(value.size) + value
+
+    /** A search request whose filter is (objectClass=*) inside [depth] NOTs, as bytes. */
+    private fun nestedSearch(depth: Int): ByteArray {
+        var f = tlv(0x87, "objectClass".toByteArray())
+        repeat(depth) { f = tlv(0xA2, f) }
+        val zero = byteArrayOf(0)
+        val body = tlv(0x04, Ldap.CONTACTS.toByteArray()) + tlv(0x0A, byteArrayOf(2)) + tlv(0x0A, zero) + tlv(0x02, zero) + tlv(0x02, zero) + tlv(0x01, zero) + f + tlv(0x30, ByteArray(0))
+        return tlv(0x30, tlv(0x02, byteArrayOf(1)) + tlv(0x63, body))
+    }
+
+    /** Security review M12: deeply nested filters neither kill a thread loudly nor are they matched. */
+    @Test
+    fun nestedFilters() {
+        // counted without recursion
+        var f = Filter.createPresenceFilter("cn")
+        assertEquals(1, Ldap.depth(f))
+        assertEquals(3, Ldap.depth(Filter.create("(&(cn=a)(|(sn=b)(!(mail=c))))")) - 1)
+        repeat(Ldap.MAX_FILTER_DEPTH) { f = Filter.createNOTFilter(f) }
+        assertTrue(Ldap.depth(f) > Ldap.MAX_FILTER_DEPTH)
+
+        val ldap = Ldap({ view }, { "s3cret-local" })
+        val port = ldap.start("127.0.0.1", 0)
+        try {
+            // after a bind: a filter nested deeper than the cap is refused, one below it answers
+            LDAPConnection("127.0.0.1", port).use { c ->
+                c.bind("cn=any", "s3cret-local")
+                var deep = Filter.createPresenceFilter("cn")
+                repeat(Ldap.MAX_FILTER_DEPTH + 8) { deep = Filter.createNOTFilter(deep) }
+                try {
+                    c.search(Ldap.CONTACTS, SearchScope.SUB, deep)
+                    fail("a deeply nested filter was matched")
+                } catch (e: LDAPException) {
+                    assertEquals(ResultCode.ADMIN_LIMIT_EXCEEDED, e.resultCode)
+                }
+                assertEquals(3, c.search(Ldap.CONTACTS, SearchScope.SUB, "(!(!(cn=*)))").entryCount)
+            }
+            // before any bind: messages over the size cap, or nested as deeply as the cap allows, end that connection
+            // (or get an ordinary refusal) within moments; many of them do not lock the address out
+            for (depth in listOf(1500, 2500, 6000, 20000)) {
+                repeat(Ldap.PER_LOOPBACK + 6) {
+                    java.net.Socket("127.0.0.1", port).use { s ->
+                        s.soTimeout = 5000
+                        s.getOutputStream().write(nestedSearch(depth))
+                        s.getOutputStream().flush()
+                        val buf = ByteArray(4096)
+                        // an answer (refused: not bound) or the end of the stream; never a hang until the idle timeout
+                        try {
+                            s.getInputStream().read(buf)
+                        } catch (e: java.net.SocketTimeoutException) {
+                            fail("no answer and no close for a filter nested $depth deep")
+                        } catch (_: java.io.IOException) {
+                            // reset by the proxy: closed
+                        }
+                    }
+                }
+            }
+            // the service is still there for this address (the closed connections are counted off within moments: the
+            // proxy notices each end on its own thread, so on a busy machine the first try may still find the address full)
+            var answered = 0
+            val until = System.currentTimeMillis() + 10_000
+            while (answered == 0) {
+                try {
+                    LDAPConnection("127.0.0.1", port).use { c ->
+                        c.bind("cn=any", "s3cret-local")
+                        answered = c.search(Ldap.CONTACTS, SearchScope.SUB, "(cn=*)").entryCount
+                    }
+                } catch (e: LDAPException) {
+                    if (System.currentTimeMillis() > until) throw e
+                    Thread.sleep(200)
+                }
+            }
+            assertEquals(3, answered)
+        } finally {
+            ldap.stop()
+        }
+    }
 }

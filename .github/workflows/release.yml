@@ -1,6 +1,7 @@
 # The release of monster-proxy (the public repository; export.sh copies this file to .github/workflows/release.yml).
-# On a tag v<version> (the version in build.gradle): tests, the fat jar and the .deb (Linux), unsigned .dmg files
-# (macOS, arm64 and x86_64) and an unsigned .msi (Windows), all attached to a GitHub release of that tag, with
+# On a tag v<version> (the version in build.gradle, checked in every job): tests, the fat jar and the .deb (Linux),
+# unsigned .dmg files (macOS, arm64 and x86_64, after the tests) and an unsigned .msi (Windows; the tests run there but
+# do not block yet, see that job), all attached to a GitHub release of that tag, with
 # SHA256SUMS and a build provenance attestation (gh attestation verify <file> --repo <owner>/monster-proxy). jpackage
 # builds each installer only on its own system, hence one runner per system. Unsigned: macOS (Gatekeeper) and Windows
 # (SmartScreen) warn until there are an Apple Developer account and a code-signing certificate (local-proxy-draft.md
@@ -66,12 +67,17 @@ jobs:
         run: sh gradle/check-wrapper.sh
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: '21' }
-      - name: The .dmg (unsigned)
+      - name: The tag matches the version
+        shell: bash
+        run: |
+          v=$(sed -n "s/^version = '\(.*\)'/\1/p" build.gradle)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, but build.gradle says $v"; exit 1; }
+      - name: The .dmg (unsigned), after the tests
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$ARCH" || { echo "runner is $(uname -m), expected $ARCH"; exit 1; }
-          sh ./gradlew --no-daemon fatJar
+          sh ./gradlew --no-daemon build
           SKIP_BUILD=1 TYPE=dmg sh packaging/deb.sh
           mkdir out
           cp build/dist/*.dmg out/
@@ -106,6 +112,17 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'wix3'
           Expand-Archive -Path $zip -DestinationPath $dir
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: The tag matches the version
+        shell: bash
+        run: |
+          v=$(sed -n "s/^version = '\(.*\)'/\1/p" build.gradle)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, but build.gradle says $v"; exit 1; }
+      # The tests run here too, but do not stop the release yet: several of them assert POSIX file permissions and
+      # the suite has not been run on Windows so far (a failure shows in this step's log; make them pass, then drop
+      # continue-on-error). The jar itself is built by the next step whatever happens here.
+      - name: Tests (not blocking on Windows yet)
+        continue-on-error: true
+        run: sh ./gradlew --no-daemon test
       - name: The .msi (unsigned)
         run: |
           command -v candle.exe

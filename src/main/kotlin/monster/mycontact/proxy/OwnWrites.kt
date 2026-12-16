@@ -280,21 +280,42 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
             return out
         }
 
-        /** Larger images are refused before they are decoded (pixels). */
-        private const val MAX_PIXELS = 50_000_000L
+        /** Larger images are refused unread (a phone camera's 24 megapixels pass). */
+        private const val MAX_PIXELS = 25_000_000L
+        /** Images decoded at the same time (each takes up to some tens of MiB for a moment; security review M25). */
+        private val DECODING = java.util.concurrent.Semaphore(2)
 
         /**
          * An image as photos are stored (e2e-spec §7.5, the app's PhotoNormalize): at most 720×720, JPEG, no metadata, a
-         * transparent one on white; null if it does not decode (Java's ImageIO: JPEG, PNG, GIF, BMP).
+         * transparent one on white; null if it does not decode (Java's ImageIO: JPEG, PNG, GIF, BMP), is larger than
+         * [MAX_PIXELS] or cannot be decoded now (memory, too many at once). Large images are read subsampled, so the
+         * decoded picture stays near 1440 pixels a side whatever the file says.
          */
-        fun normalizePhoto(data: ByteArray): ByteArray? = try {
+        fun normalizePhoto(data: ByteArray): ByteArray? {
+            if (!DECODING.tryAcquire(20, java.util.concurrent.TimeUnit.SECONDS)) return null
+            return try {
+                decodePhoto(data)
+            } catch (e: Throwable) {
+                // also OutOfMemoryError and StackOverflowError: this photo is refused, the proxy runs on
+                null
+            } finally {
+                DECODING.release()
+            }
+        }
+
+        private fun decodePhoto(data: ByteArray): ByteArray? {
             System.setProperty("java.awt.headless", "true")
-            javax.imageio.ImageIO.createImageInputStream(java.io.ByteArrayInputStream(data)).use { input ->
+            return javax.imageio.ImageIO.createImageInputStream(java.io.ByteArrayInputStream(data)).use { input ->
                 val reader = javax.imageio.ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
                 try {
                     reader.input = input
-                    if (reader.getWidth(0).toLong() * reader.getHeight(0) > MAX_PIXELS) return null
-                    val src = reader.read(0) ?: return null
+                    val fullW = reader.getWidth(0)
+                    val fullH = reader.getHeight(0)
+                    if (fullW <= 0 || fullH <= 0 || fullW.toLong() * fullH > MAX_PIXELS) return null
+                    val param = reader.defaultReadParam
+                    val step = maxOf(fullW, fullH) / 1440
+                    if (step > 1) param.setSourceSubsampling(step, step, 0, 0)
+                    val src = reader.read(0, param) ?: return null
                     val scale = minOf(1.0, 720.0 / maxOf(src.width, src.height))
                     val w = maxOf(1, Math.round(src.width * scale).toInt())
                     val h = maxOf(1, Math.round(src.height * scale).toInt())
@@ -326,8 +347,6 @@ class OwnWrites(private val proxy: Proxy, private val clock: () -> Long = System
                     reader.dispose()
                 }
             }
-        } catch (e: Exception) {
-            null
         }
     }
 }

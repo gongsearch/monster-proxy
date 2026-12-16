@@ -328,7 +328,7 @@ object Vcard {
 
     /** JavaScript's white space (String.trim, \s): Kotlin's trim() differs (no U+FEFF, but U+001C..U+001F). */
     private fun jsSpace(c: Char): Boolean = c == ' ' || c in '\t'..'\r' || c == ' ' || c == ' ' || c in ' '..' ' ||
-        c == ' ' || c == ' ' || c == ' ' || c == ' ' || c == '　' || c == '﻿'
+        c == ' ' || c == ' ' || c == ' ' || c == ' ' || c == '　' || c == '\uFEFF'
 
     private const val JS_SPACE = "[\\t-\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]"
 
@@ -414,7 +414,7 @@ object Vcard {
             return String(CharArray(text.length) { i -> val b = bytes[i].toInt() and 0xff; if (text[i] == '�' && b in 0x80..0x9f) b.toChar() else text[i] })
         }
         // TextDecoder drops a byte order mark of its encoding
-        return if ((name == "UTF-8" || name == "UTF-16LE" || name == "UTF-16BE") && text.startsWith("﻿")) text.substring(1) else text
+        return if ((name == "UTF-8" || name == "UTF-16LE" || name == "UTF-16BE") && text.startsWith("\uFEFF")) text.substring(1) else text
     }
 
     /** Splits at unescaped separators and unescapes (\n, \, \; \:). */
@@ -453,6 +453,10 @@ object Vcard {
         return parts.map { it.toString() }
     }
 
+    private const val MAX_LINE_CHARS = 4 * 1024 * 1024
+    private const val MAX_PARAMS = 64
+    private const val MAX_PARAM_VALUES = 64
+
     private fun parseLine(line: String): Line? {
         var inQuotes = false
         var colon = -1
@@ -464,7 +468,11 @@ object Vcard {
             }
         }
         if (colon < 0) return null
+        // a line is read in time linear to its length: one longer than any photo, or with more parameters than any
+        // program writes, is not read at all (security review 2026-12-15, W15; the web's vcard.js)
+        if (line.length > MAX_LINE_CHARS) return null
         val head = splitQuoted(line.substring(0, colon), ';').toMutableList()
+        if (head.size > MAX_PARAMS + 1) return null
         var name = head.removeAt(0)
         var group = ""
         if (name.contains('.')) {
@@ -472,7 +480,7 @@ object Vcard {
             group = name.substring(0, dot)
             name = name.substring(dot + 1)
         }
-        val params = HashMap<String, List<String>>()
+        val params = HashMap<String, MutableList<String>>()
         val types = ArrayList<String>()
         for (p in head) {
             val eq = p.indexOf('=')
@@ -482,8 +490,12 @@ object Vcard {
             val raw = if (eq < 0) p else p.substring(eq + 1)
             val list = key == "TYPE" && name.uppercase() != "X-SOCIALPROFILE"
             val values = (if (list) raw.split(',') else splitQuoted(raw, ',')).map { it.replace("\"", "") }
-            params[key] = (params[key] ?: emptyList()) + values
-            if (key == "TYPE") values.mapTo(types) { it.uppercase() }
+            val all = params.getOrPut(key) { ArrayList() } // appended in place: a parameter keeps at most 64 values
+            for (v in values) {
+                if (all.size >= MAX_PARAM_VALUES) break
+                all.add(v)
+                if (key == "TYPE") types.add(v.uppercase())
+            }
         }
         var value = line.substring(colon + 1)
         if (params["ENCODING"].orEmpty().any { asciiLower(it).contains("quoted-printable") }) value = decodeQuotedPrintable(value, params["CHARSET"]?.get(0))

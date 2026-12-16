@@ -16,7 +16,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 
 /**
@@ -44,7 +43,7 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
     private var plain: HttpServer? = null
     private var tls: HttpsServer? = null
     private val executor: ExecutorService = newExecutor()
-    private val active = ConcurrentHashMap<String, AtomicInteger>()
+    private val active = ConcurrentHashMap<String, Int>()
     val csrf: String = ByteArray(24).also { SecureRandom().nextBytes(it) }.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
     init {
@@ -95,17 +94,20 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
 
     private fun handle(ex: HttpExchange, secure: Boolean) {
         val remote = ex.remoteAddress?.address
-        val slot = active.computeIfAbsent(Limiter.key(remote)) { AtomicInteger() }
+        // counted per address; the entry goes when its last request ends (the map never grows, security review M25)
+        val key = Limiter.key(remote)
+        val running = active.merge(key, 1, Int::plus) ?: 1
         try {
-            if (slot.incrementAndGet() > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
+            if (running > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
                 return send(ex, CardDav.Response(503, "Too many requests at once from this address", CardDav.TEXT, mapOf("Retry-After" to "5", "Connection" to "close")))
             }
             // a card with a photo may be larger; read only from a client that logged in (else 401 follows anyway)
             val method = ex.requestMethod.uppercase()
-            val max = if (method == "PUT" && (ex.requestURI.rawPath ?: "").startsWith(CardDav.HOME) &&
-                login(ex.requestHeaders.getFirst("Authorization"), remote, admin = false) != null) MAX_PUT else MAX_BODY
+            val path = ex.requestURI.rawPath ?: ""
+            val auth = ex.requestHeaders.getFirst("Authorization")
+            val max = bodyCap(method, path, auth, remote, secure)
             val body = ex.requestBody.use { it.readNBytes(max + 1) }
-            if (body.size > max) return send(ex, 413, "Too large")
+            if (body.size > max) return send(ex, oversized(method, path, auth, remote, secure))
             val headers = ex.requestHeaders.entries.associate { it.key to (it.value.firstOrNull() ?: "") }
             val r = CardDav.Request(method, ex.requestURI.rawPath ?: "/", headers, String(body, Charsets.UTF_8))
             val out = route(r, ex.requestURI.rawQuery, remote, secure)
@@ -113,10 +115,43 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         } catch (e: Exception) {
             monster.mycontact.android.e2e.Log.w("proxy.Http", "A request failed", e)
             runCatching { send(ex, 500, "Internal error") }
+        } catch (e: Throwable) {
+            // StackOverflowError, OutOfMemoryError from one request's data: that request fails, the listener stays
+            runCatching { send(ex, 500, "Internal error") }
         } finally {
-            slot.decrementAndGet()
+            active.compute(key) { _, n -> if (n == null || n <= 1) null else n - 1 }
             ex.close()
         }
+    }
+
+    private fun largePut(method: String, path: String) = method == "PUT" && path.startsWith(CardDav.HOME)
+
+    /**
+     * How much of a request's body is read: more for a vCard PUT of a client that logged in. A blocked address
+     * (too many failed logins) is not asked for its password here either (security review M11).
+     */
+    internal fun bodyCap(method: String, path: String, auth: String?, remote: InetAddress?, secure: Boolean): Int {
+        if (!largePut(method, path)) return MAX_BODY
+        if (access.limited(remote) && access.limiter.blocked(remote)) return MAX_BODY
+        return if (login(auth, remote, admin = false, secure = secure) != null) MAX_PUT else MAX_BODY
+    }
+
+    /**
+     * The answer to a body over [bodyCap]. For a vCard PUT the cap depended on the password, so this answer must not
+     * tell a right password from a wrong one without the limiter (security review M11): a blocked address gets 429,
+     * a wrong password counts as a failed login and gets 401; 413 only says the body is too large.
+     */
+    internal fun oversized(method: String, path: String, auth: String?, remote: InetAddress?, secure: Boolean): CardDav.Response {
+        if (largePut(method, path)) {
+            val limited = access.limited(remote)
+            if (limited && access.limiter.blocked(remote)) return CardDav.Response(429, "Too many failed attempts, try again in a minute", CardDav.TEXT, mapOf("Connection" to "close"))
+            if (login(auth, remote, admin = false, secure = secure) == null) {
+                if (auth != null && limited) access.limiter.failed(remote)
+                return CardDav.Response(401, "The user ${State.USER} and the local password or a device password", CardDav.TEXT,
+                    mapOf("WWW-Authenticate" to "Basic realm=\"monster-proxy\", charset=\"UTF-8\"", "Connection" to "close"))
+            }
+        }
+        return CardDav.Response(413, "Too large", CardDav.TEXT, mapOf("Connection" to "close"))
     }
 
     /** The answer to one request from [remote] (no network: the tests call it directly). */
@@ -127,13 +162,14 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         val hostOk = access.hostAllowed(host) || (host == null && isDav && access.lanOn())
         if (!hostOk) return CardDav.Response(421, if (access.lanOn()) "This proxy answers only to its own names and addresses (add a name on the status page)."
             else "This proxy answers only as 127.0.0.1 or localhost.", CardDav.TEXT)
-        if (r.path == "/health" && r.method == "GET") return CardDav.Response(200, "{\"ok\":true,\"version\":\"${Main.VERSION}\"}", "application/json")
+        // no login needed and nothing told but that it runs (the exact version only on the status page, security review M25)
+        if (r.path == "/health" && r.method == "GET") return CardDav.Response(200, "{\"ok\":true}", "application/json")
         if (r.path == "/.well-known/carddav" || r.path == "/.well-known/carddav/") return CardDav.Response(301, headers = mapOf("Location" to CardDav.ROOT))
         // the status page: this computer only, named as this computer, whatever the password
         if (!isDav && (!access.trusted(remote) || !localHost(host))) return CardDav.Response(403, "The status page is reachable on this computer only (http://127.0.0.1).", CardDav.TEXT)
         val limited = access.limited(remote)
         if (limited && access.limiter.blocked(remote)) return CardDav.Response(429, "Too many failed attempts, try again in a minute", CardDav.TEXT)
-        val who = login(r.header("Authorization"), remote, admin = !isDav)
+        val who = login(r.header("Authorization"), remote, admin = !isDav, secure = secure)
         if (who == null) {
             if (r.header("Authorization") != null && limited) access.limiter.failed(remote)
             val (text, realm) = when {
@@ -173,7 +209,7 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         ?.let { URLDecoder.decode(it.substring(name.length + 1), Charsets.UTF_8) }?.take(100)
 
     /** Basic auth: [admin] the status page's login, else a program's (local or device password). */
-    private fun login(header: String?, remote: InetAddress?, admin: Boolean): Access.Who? {
+    private fun login(header: String?, remote: InetAddress?, admin: Boolean, secure: Boolean): Access.Who? {
         if (header == null || !header.regionMatches(0, "Basic ", 0, 6, ignoreCase = true)) return null
         val decoded = try {
             String(Base64.getDecoder().decode(header.substring(6).trim()), Charsets.UTF_8)
@@ -185,7 +221,8 @@ class Http(private val proxy: Proxy, private val ldapPort: () -> Int?, access: A
         // the user name is fixed; compared too, so a typo there is noticed
         val user = decoded.substring(0, colon)
         val password = decoded.substring(colon + 1)
-        return if (admin) access.checkAdmin(user, password, remote) else access.check(user, password, remote)
+        return if (admin) access.checkAdmin(user, password, remote)
+            else access.check(user, password, remote, if (secure) Access.Channel.TLS else Access.Channel.PLAIN_HTTP)
     }
 
     /** A form post from another site: refused by its Origin (or Sec-Fetch-Site), whatever the token. */

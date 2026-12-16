@@ -80,9 +80,15 @@ class CompanyMode(val state: State, val serverUrl: String, private val options: 
         val webhookSecret: String? = null,
     ) {
         companion object {
-            fun fromEnvironment(bridgePort: Int?, bridgeHost: String, pullMinutes: Int?) = Options(
+            /**
+             * [bridgeHost]: where the bridge listens, null for 127.0.0.1. The bridge speaks plain HTTP (the bearer
+             * token and the customers' data readable on the way), so it never follows --listen by itself (security
+             * review M23): elsewhere only when asked for (--bridge-listen, MONSTER_BRIDGE_LISTEN, or the container
+             * switch, where the port is published on the host's 127.0.0.1).
+             */
+            fun fromEnvironment(bridgePort: Int?, bridgeHost: String?, pullMinutes: Int?) = Options(
                 bridgePort ?: System.getenv("MONSTER_BRIDGE_PORT")?.toIntOrNull() ?: BRIDGE_PORT,
-                bridgeHost,
+                bridgeHost ?: "127.0.0.1",
                 pullMinutes ?: System.getenv("MONSTER_PULL_MINUTES")?.toIntOrNull(),
                 System.getenv("MONSTER_BRIDGE_TOKEN")?.trim()?.takeIf { it.isNotEmpty() },
                 System.getenv("MONSTER_WEBHOOK_SECRET")?.takeIf { it.isNotEmpty() },

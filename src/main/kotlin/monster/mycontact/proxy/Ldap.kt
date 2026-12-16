@@ -34,7 +34,6 @@ import monster.mycontact.android.e2e.Json
 import org.json.JSONObject
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The contacts over LDAP (ported from the server's Ldap.java, UnboundID), read-only, on 127.0.0.1 (in LAN mode LDAPS on
@@ -55,8 +54,16 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
     private var reaper: java.util.concurrent.ScheduledExecutorService? = null
 
     /** The open connections: per client address (the cap), and each one's state (the idle timeouts). */
-    private val perAddress = ConcurrentHashMap<String, AtomicInteger>()
+    private val perAddress = ConcurrentHashMap<String, Int>()
     private val open = ConcurrentHashMap<LDAPListenerClientConnection, Handler>()
+    /** This listener speaks LDAPS (set at [start]); else device passwords count only as [Access.deviceAllowed] says. */
+    @Volatile private var secure = false
+    @Volatile private var lastErrorLog = 0L
+
+    /** A connection ended (however): its slot is free; the address's entry goes with its last connection. */
+    private fun release(connection: LDAPListenerClientConnection) {
+        open.remove(connection)?.let { h -> perAddress.compute(h.addressKey) { _, n -> if (n == null || n <= 1) null else n - 1 } }
+    }
 
     /** Listens on [address]; with [ssl] as LDAPS. Returns the port. */
     @Synchronized
@@ -64,11 +71,14 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         val config = LDAPListenerConfig(port, Handler(null))
         config.listenAddress = InetAddress.getByName(address)
         config.maxConnections = MAX_CONNECTIONS
-        config.maxMessageSizeBytes = 64 * 1024
+        // small: a search is a base and a filter. The library decodes filters recursively, so a short message bounds
+        // the nesting an unauthenticated client can send (security review M12; see also [Handler.newInstance])
+        config.maxMessageSizeBytes = MAX_MESSAGE
+        secure = ssl != null
         config.exceptionHandler = object : LDAPListenerExceptionHandler {
             override fun connectionCreationFailure(socket: java.net.Socket?, cause: Throwable?) {}
             override fun connectionTerminated(connection: LDAPListenerClientConnection, cause: LDAPException?) {
-                open.remove(connection)?.let { h -> perAddress[h.addressKey]?.decrementAndGet() }
+                release(connection)
             }
         }
         if (ssl != null) config.serverSocketFactory = ssl.serverSocketFactory
@@ -106,10 +116,24 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
 
         override fun newInstance(connection: LDAPListenerClientConnection): LDAPListenerRequestHandler {
             val remote = connection.socket?.inetAddress
-            val count = perAddress.computeIfAbsent(Limiter.key(remote)) { AtomicInteger() }
-            if (count.incrementAndGet() > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
-                count.decrementAndGet()
+            val key = Limiter.key(remote)
+            val count = perAddress.merge(key, 1, Int::plus) ?: 1
+            if (count > (if (remote?.isLoopbackAddress == true) PER_LOOPBACK else PER_ADDRESS)) {
+                perAddress.compute(key) { _, n -> if (n == null || n <= 1) null else n - 1 }
                 throw LDAPException(ResultCode.BUSY, "Too many connections from this address")
+            }
+            // The connection is its own reader thread, and the library decodes each message there before any handler
+            // runs. A message nested deeply enough overflows that thread's stack (an Error, before bind): end the
+            // connection quietly and free its slot, with one short log line and no stack trace (security review M12).
+            connection.setUncaughtExceptionHandler { _, e ->
+                // at most one line in ten seconds, however many such connections come
+                val now = System.currentTimeMillis()
+                if (now - lastErrorLog > 10_000L) {
+                    lastErrorLog = now
+                    monster.mycontact.android.e2e.Log.w("proxy.Ldap", "An LDAP connection was closed: ${e.javaClass.simpleName}")
+                }
+                runCatching { connection.close() }
+                release(connection)
             }
             return Handler(connection).also { open[connection] = it }
         }
@@ -123,7 +147,7 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
             val remote = connection?.socket?.inetAddress
             val limited = access.limited(remote)
             if (limited && access.limiter.blocked(remote)) return bind(id, ResultCode.BUSY, "Too many failed attempts, try again in a minute")
-            if (access.check(null, given, remote) == null) {
+            if (access.check(null, given, remote, if (secure) Access.Channel.TLS else Access.Channel.PLAIN_LDAP) == null) {
                 if (limited) access.limiter.failed(remote)
                 return bind(id, ResultCode.INVALID_CREDENTIALS, null)
             }
@@ -143,11 +167,13 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
                     root.addAttribute("namingContexts", BASE)
                     root.addAttribute("supportedLDAPVersion", "3")
                     root.addAttribute("vendorName", "mycontact.monster")
-                    root.addAttribute("vendorVersion", "monster-proxy " + Main.VERSION)
+                    // the exact version only after bind (security review M25)
+                    if (bound) root.addAttribute("vendorVersion", "monster-proxy " + Main.VERSION)
                     send(id, root, request)
                     return done(id, ResultCode.SUCCESS, null)
                 }
                 if (!bound) return done(id, ResultCode.INSUFFICIENT_ACCESS_RIGHTS, "Bind with the local password first")
+                if (depth(request.filter) > MAX_FILTER_DEPTH) return done(id, ResultCode.ADMIN_LIMIT_EXCEEDED, "The filter is nested too deeply")
                 val base = DN(request.baseDN)
                 val top = DN(BASE)
                 if (!top.isAncestorOf(base, true) && !base.isAncestorOf(top, true)) return done(id, ResultCode.NO_SUCH_OBJECT, null)
@@ -164,6 +190,10 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
                 return done(id, e.resultCode, e.diagnosticMessage)
             } catch (e: Exception) {
                 monster.mycontact.android.e2e.Log.w("proxy.Ldap", "LDAP search failed", e)
+                return done(id, ResultCode.OTHER, null)
+            } catch (e: StackOverflowError) {
+                return done(id, ResultCode.ADMIN_LIMIT_EXCEEDED, null)
+            } catch (e: OutOfMemoryError) {
                 return done(id, ResultCode.OTHER, null)
             }
         }
@@ -211,6 +241,29 @@ class Ldap(private val view: () -> CardDav.View, private val access: Access) {
         const val BOOKS = "ou=books,$BASE"
         const val MAX_RESULTS = 2000
         const val MAX_CONNECTIONS = 200
+        /** One LDAP message (a bind, a search with its filter). */
+        const val MAX_MESSAGE = 8 * 1024
+        /** Nested and/or/not in a search filter; deeper ones are refused before they are matched. */
+        const val MAX_FILTER_DEPTH = 32
+
+        /** How deep [filter] nests (1: a plain test), counted without recursion; stops counting past [MAX_FILTER_DEPTH]. */
+        fun depth(filter: com.unboundid.ldap.sdk.Filter): Int {
+            var level = listOf(filter)
+            var depth = 0
+            while (level.isNotEmpty()) {
+                depth++
+                if (depth > MAX_FILTER_DEPTH) return depth
+                val next = ArrayList<com.unboundid.ldap.sdk.Filter>()
+                for (f in level) {
+                    when (f.filterType) {
+                        com.unboundid.ldap.sdk.Filter.FILTER_TYPE_AND, com.unboundid.ldap.sdk.Filter.FILTER_TYPE_OR -> next.addAll(f.components)
+                        com.unboundid.ldap.sdk.Filter.FILTER_TYPE_NOT -> f.notComponent?.let { next.add(it) }
+                    }
+                }
+                level = next
+            }
+            return depth
+        }
         /** Open connections per client address (IPv6: per /64); programs on this computer may hold more. */
         const val PER_ADDRESS = 16
         const val PER_LOOPBACK = 64

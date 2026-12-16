@@ -20,15 +20,16 @@ import kotlin.system.exitProcess
  * MONSTER_PROXY_KEY (taken at start if set, for Docker), MONSTER_PROXY_LISTEN (default 127.0.0.1), MONSTER_PROXY_CONTAINER
  * (1 in the Docker image: inside a container without host networking the proxy listens on 0.0.0.0, published on
  * 127.0.0.1 only, and trusts the container's default gateway as this computer). Company mode also: MONSTER_API_KEY (as
- * the bridge image), MONSTER_URL (as MONSTER_SERVER), MONSTER_BRIDGE_TOKEN, MONSTER_BRIDGE_PORT,
- * MONSTER_WEBHOOK_SECRET, MONSTER_PULL_MINUTES.
+ * the bridge image), MONSTER_URL (as MONSTER_SERVER), MONSTER_BRIDGE_TOKEN, MONSTER_BRIDGE_PORT, MONSTER_BRIDGE_LISTEN
+ * (default 127.0.0.1 whatever MONSTER_PROXY_LISTEN says; in a container it follows that one), MONSTER_WEBHOOK_SECRET,
+ * MONSTER_PULL_MINUTES.
  *
  * Listening elsewhere than on this computer (a non-loopback --listen / MONSTER_PROXY_LISTEN) only with LAN mode on
  * (then device passwords are needed from elsewhere) or in a container (MONSTER_PROXY_CONTAINER=1). --listen and
  * MONSTER_PROXY_LISTEN must agree when both are given.
  */
 object Main {
-    const val VERSION = "0.6.0"
+    const val VERSION = "0.7.0"
     const val HTTP_PORT = 8380
     const val LDAP_PORT = 3890
 
@@ -64,7 +65,17 @@ object Main {
         val listen = cliListen ?: envListen ?: "127.0.0.1"
         val pagePort = port
         // company mode (CompanyMode): the bridge's port and the pull interval
-        companyOptions = CompanyMode.Options.fromEnvironment(option("--bridge-port")?.toIntOrNull(), listen, option("--pull-minutes")?.toIntOrNull())
+        // the bridge (plain HTTP, a bearer token): 127.0.0.1 whatever --listen says, unless asked for; in a container
+        // it follows --listen as before (the ports are published on the host's 127.0.0.1)
+        val envBridgeListen = System.getenv("MONSTER_BRIDGE_LISTEN")?.trim()?.takeIf { it.isNotEmpty() }
+        val cliBridgeListen = option("--bridge-listen")
+        if (cliBridgeListen != null && envBridgeListen != null && cliBridgeListen != envBridgeListen) fail("--bridge-listen $cliBridgeListen differs from MONSTER_BRIDGE_LISTEN=$envBridgeListen; give one of them")
+        val bridgeListen = cliBridgeListen ?: envBridgeListen ?: listen.takeIf { container() }
+        if (bridgeListen != null && !loopback(bridgeListen) && !container()) {
+            System.err.println("monster-proxy: warning: the bridge listens on $bridgeListen over plain HTTP: its token and the customers' data " +
+                "cross the network unencrypted. Keep it on 127.0.0.1 behind a reverse proxy with TLS where you can.")
+        }
+        companyOptions = CompanyMode.Options.fromEnvironment(option("--bridge-port")?.toIntOrNull(), bridgeListen, option("--pull-minutes")?.toIntOrNull())
         lanOptions = LanCli.options(rest, ::option)
         if (LanCli.command(rest, stateDir)) return
         val command = rest.firstOrNull() ?: "serve"
@@ -191,5 +202,5 @@ object Main {
 
     private const val USAGE = """usage: java -jar monster-proxy.jar [serve|set-key|password|page|sync|version] [--state DIR] [--port N] [--ldap-port N (0: off)] [--server URL] [--listen ADDRESS]
        LAN: [--lan] [--lan-plain] [--https-port N] [--ldaps-port N] [--lan-address A] [--tls-chain PEM --tls-key PEM]; devices | device-add NAME | device-revoke ID
-       company mode (key mcm_…): [--bridge-port N (default 8080, 0: off)] [--pull-minutes N (5 to 10080, default 15)]"""
+       company mode (key mcm_…): [--bridge-port N (default 8080, 0: off)] [--bridge-listen ADDRESS (default 127.0.0.1; plain HTTP)] [--pull-minutes N (5 to 10080, default 15)]"""
 }

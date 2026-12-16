@@ -1634,6 +1634,70 @@
      ]
     }
    }
+  },
+  {
+   "name": "W16 v6 key without its direct-key signature: expiry not confirmed",
+   "note": "Security review 2026-12-15 W16: the v6 test key above with its direct-key signature (0x1f) taken out. A v6 key keeps its expiry there (RFC 9580 §5.2.3.10); its user ID certifications carry none. So the expiry is unknown: expires null and expiryConfirmed false (\"expiry not confirmed\"), never \"does not expire\".",
+   "input": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxioGax/aQBsAAAAgkgXMio6yHi2XIY5oQCTqsNZ05sGrcaRety4ex4z1I/7NGFRl\nc3QgVjYgPHY2QGV4YW1wbGUub3JnPsKbBhMbCgAAACwFAmsf2kAioQb3i30N4ev0\nn3n5KzbChfh0cC1KP3cO+K/VtVrNFtks9AIZAQAAAADFuyDUZmsAjfWiQENvXOkj\nBKIkuz0nssfwuQEnO732VcyHL7eyNQ7RT1ASkep/5nu9NhhbhInEAxn+Ihi7iecr\nEjfNzhYOTyNuUbvf8ZVlmXhMvpzsMQ0AG/OPc5ywfE/jbgfOKgZrH9pAGQAAACCx\nQqtAVAyJxCoP1DPUSacZyD5ryvgVlCHI36J8+N8FHsKbBhgbCgAAACwFAmsf2kAi\noQb3i30N4ev0n3n5KzbChfh0cC1KP3cO+K/VtVrNFtks9AIbDAAAAADIOCDqEx1f\npZN1VjiAleXiL6f5PaHYAWargdoJXqgU1XIknLPyZH9dDK/QgPj8HHabVhAvVRHA\nt6UFiLjsArvvZ/1fbqVYuaLMEKaWMZA4M0RgUpChHxKt9f5+g+AuzIDC3QM=\n=07LH\n-----END PGP PUBLIC KEY BLOCK-----\n",
+   "expect": {
+    "version": 6,
+    "fp": "F78B7D0DE1EBF49F79F92B36C285F874702D4A3F770EF8AFD5B55ACD16D92CF4",
+    "created": 1797249600,
+    "expires": null,
+    "userIds": [
+     "Test V6 <v6@example.org>"
+    ],
+    "mails": [
+     "v6@example.org"
+    ],
+    "alg": "Ed25519",
+    "name": "Ed25519",
+    "bits": null,
+    "curve": null,
+    "pq": false,
+    "hash": "SHA512",
+    "subkeys": [
+     {
+      "version": 6,
+      "created": 1797249600,
+      "alg": "X25519",
+      "name": "X25519",
+      "bits": null,
+      "curve": null,
+      "pq": false,
+      "fp": "735D2581D14630062EDE8FCEA6666A7DB70D47CD9D018026DA74F67B274C7E0D"
+     }
+    ],
+    "ky": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxioGax/aQBsAAAAgkgXMio6yHi2XIY5oQCTqsNZ05sGrcaRety4ex4z1I/7NGFRl\nc3QgVjYgPHY2QGV4YW1wbGUub3JnPsKbBhMbCgAAACwFAmsf2kAioQb3i30N4ev0\nn3n5KzbChfh0cC1KP3cO+K/VtVrNFtks9AIZAQAAAADFuyDUZmsAjfWiQENvXOkj\nBKIkuz0nssfwuQEnO732VcyHL7eyNQ7RT1ASkep/5nu9NhhbhInEAxn+Ihi7iecr\nEjfNzhYOTyNuUbvf8ZVlmXhMvpzsMQ0AG/OPc5ywfE/jbgfOKgZrH9pAGQAAACCx\nQqtAVAyJxCoP1DPUSacZyD5ryvgVlCHI36J8+N8FHsKbBhgbCgAAACwFAmsf2kAi\noQb3i30N4ev0n3n5KzbChfh0cC1KP3cO+K/VtVrNFtks9AIbDAAAAADIOCDqEx1f\npZN1VjiAleXiL6f5PaHYAWargdoJXqgU1XIknLPyZH9dDK/QgPj8HHabVhAvVRHA\nt6UFiLjsArvvZ/1fbqVYuaLMEKaWMZA4M0RgUpChHxKt9f5+g+AuzIDC3QM=\n=07LH\n-----END PGP PUBLIC KEY BLOCK-----\n",
+    "facts": {
+     "kind": "openpgp",
+     "keyVersion": 6,
+     "hash": "SHA512",
+     "validityDays": null,
+     "expires": null,
+     "postQuantum": false,
+     "keys": [
+      {
+       "alg": "Ed25519",
+       "bits": null,
+       "curve": null
+      },
+      {
+       "alg": "X25519",
+       "bits": null,
+       "curve": null
+      }
+     ]
+    },
+    "warnings": [],
+    "policy": {
+     "level": "note",
+     "reasons": [
+      "noPostQuantum"
+     ]
+    },
+    "expiryConfirmed": false
+   }
   }
  ],
  "smime": [

@@ -97,6 +97,8 @@ class Limiter(private val max: Int = MAX_FAILURES, private val clock: () -> Long
  *
  * - The status page and the local password: only from this computer (a loopback address), never from the LAN.
  * - Device passwords: from anywhere the proxy listens (in LAN mode also the LAN).
+ * - Device passwords from elsewhere than this computer: only while LAN mode is on, and on the plain ports only while
+ *   those are switched on for the LAN ([deviceAllowed]).
  * - The Host header (against DNS rebinding): 127.0.0.1, localhost, [::1]; in LAN mode also this machine's addresses
  *   and names and the names set in the LAN settings. Without LAN mode it stays that strict.
  *
@@ -136,11 +138,33 @@ class Access(
      */
     fun limited(remote: InetAddress?): Boolean = !local(remote)
 
-    /** The password of the local user or of a device (as the client's address allows), or null. */
-    fun check(user: String?, password: String, remote: InetAddress?): Who? {
+    /** How a login arrived: over TLS (HTTPS, LDAPS) or on a plain port (HTTP, LDAP). */
+    enum class Channel { TLS, PLAIN_HTTP, PLAIN_LDAP }
+
+    /**
+     * Whether a device password counts for a client at [remote] on [channel] (security review M24): from this computer
+     * always; from elsewhere only while LAN mode is on, and on a plain port only while that plain port is switched on
+     * for the LAN. Decided by the client's address and the settings in force, never by the Host header: a listener
+     * still bound elsewhere (a non-loopback --listen) after LAN mode was switched off takes no device password.
+     */
+    fun deviceAllowed(remote: InetAddress?, channel: Channel): Boolean {
+        if (local(remote)) return true
+        val l = lan()
+        if (!l.enabled) return false
+        return when (channel) {
+            Channel.TLS -> true
+            Channel.PLAIN_HTTP -> l.plainHttp
+            Channel.PLAIN_LDAP -> l.plainLdap
+        }
+    }
+
+    /** The password of the local user or of a device (as the client's address and the channel allow), or null. */
+    fun check(user: String?, password: String, remote: InetAddress?, channel: Channel = Channel.TLS): Who? {
         if (user != null && !Http.same(user, State.USER)) return null
         if (trusted(remote) && Http.same(password, state.localPassword())) return Who.Local
-        return devices.check(password)?.let { Who.Device(it) }
+        // looked up in any case (the same work whether allowed or not), then dropped if not allowed here
+        val device = devices.check(password)
+        return if (device != null && deviceAllowed(remote, channel)) Who.Device(device) else null
     }
 
     /** The status page's login: the admin user and password, from this computer only. */

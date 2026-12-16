@@ -8,7 +8,14 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.UserPrincipal
 import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
@@ -40,7 +47,8 @@ class FileSecretStore(private val dir: File) : SecretStore {
  * learnt to trust (trust.sealed: pinned fingerprints and the mailboxes seen with a signed key; fails closed).
  *
  * An existing folder is checked first: it must belong to this user and must not be writable by others (someone else
- * could have put files there); it is made 0700 if it was more open.
+ * could have put files there); it is made 0700 if it was more open. Where there are no POSIX permissions (Windows) the
+ * folder and what is in it get an access list for this user only ([State.restrictAcl]).
  */
 class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
     init {
@@ -248,13 +256,14 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
         /**
          * At start: an existing state folder must belong to this user and must not be writable by group or others
          * (else refused: files there may have been put by someone else); made 0700 if it was readable by others
-         * (with a warning). POSIX only; elsewhere nothing is checked.
+         * (with a warning). Without POSIX permissions (Windows): [restrictAcl].
          */
         fun checkDirectory(dir: File) {
             val path = dir.toPath()
             val perms = try {
                 Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)
             } catch (_: UnsupportedOperationException) {
+                restrictAcl(dir)
                 return
             }
             if (Files.isSymbolicLink(path)) throw IllegalStateException("The state folder $dir is a symbolic link; give its real path (--state).")
@@ -284,6 +293,75 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
             }
         }
 
+        /**
+         * Windows (no POSIX permissions; security review M13): the state folder gets an access list for this user
+         * only, inherited by what is made in it, and the files already there get the same. A folder outside the
+         * profile (--state C:\\monster-proxy) would otherwise keep its parent's list, readable by other local users.
+         * If others had access before, a warning says so (the secrets may have been read). Nothing is refused here and
+         * a failure only warns: this path has not been run on Windows yet (README).
+         */
+        fun restrictAcl(dir: File) {
+            val path = dir.toPath()
+            try {
+                val view = Files.getFileAttributeView(path, AclFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return
+                if (Files.isSymbolicLink(path)) throw IllegalStateException("The state folder $dir is a symbolic link; give its real path (--state).")
+                val me = currentUsers(path)
+                if (me.isEmpty()) {
+                    System.err.println("monster-proxy: warning: could not tell this user for the state folder $dir; its access list is unchanged.")
+                    return
+                }
+                val had = strangers(view.acl, me)
+                view.acl = ownerOnly(me, directory = true)
+                // what was there before does not inherit the new list by itself
+                var files = 0
+                Files.walk(path, 3).use { all ->
+                    for (f in all) {
+                        if (f == path || Files.isSymbolicLink(f) || ++files > 10_000) continue
+                        runCatching {
+                            Files.getFileAttributeView(f, AclFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)?.acl = ownerOnly(me, Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS))
+                        }
+                    }
+                }
+                if (had.isNotEmpty() && files > 0) {
+                    System.err.println("monster-proxy: warning: the state folder $dir was open to ${had.joinToString(", ")}; now to this user only. " +
+                        "If those are other people, its secrets may have been read: consider a new proxy key and new passwords.")
+                }
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Exception) {
+                System.err.println("monster-proxy: warning: could not restrict the state folder $dir to this user (${e.javaClass.simpleName}: ${e.message}). " +
+                    "Make sure no other user can read it.")
+            }
+        }
+
+        /** This process's user: the owner of a file made in [dir] now, and the user by name if the system knows it. */
+        private fun currentUsers(dir: Path): Set<UserPrincipal> {
+            val out = LinkedHashSet<UserPrincipal>()
+            runCatching {
+                System.getProperty("user.name")?.takeIf { it.isNotEmpty() }?.let { out.add(dir.fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)) }
+            }
+            runCatching {
+                val probe = Files.createTempFile(dir, ".owner", ".tmp")
+                try {
+                    out.add(Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS))
+                } finally {
+                    Files.deleteIfExists(probe)
+                }
+            }
+            return out
+        }
+
+        /** An access list that allows everything to [users] and nothing to anyone else; a folder's is inherited. */
+        fun ownerOnly(users: Collection<UserPrincipal>, directory: Boolean): List<AclEntry> = users.map { u ->
+            val b = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(u).setPermissions(AclEntryPermission.values().toSet())
+            if (directory) b.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT)
+            b.build()
+        }
+
+        /** Who else [acl] lets in (names, for the warning): every allowed principal that is not one of [users]. */
+        fun strangers(acl: List<AclEntry>, users: Collection<UserPrincipal>): List<String> =
+            acl.filter { it.type() == AclEntryType.ALLOW && it.principal() !in users }.map { it.principal().name }.distinct()
+
         fun readText(file: File): String? = try {
             Files.readString(file.toPath())
         } catch (_: NoSuchFileException) {
@@ -297,6 +375,11 @@ class State(val dir: File, val secrets: SecretStore = FileSecretStore(dir)) {
                 Files.createFile(tmp.toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
             } catch (_: UnsupportedOperationException) {
                 tmp.createNewFile()
+                // Windows: this user only, whatever the folder's list says (the folder's is set at start, restrictAcl)
+                runCatching {
+                    val view = Files.getFileAttributeView(tmp.toPath(), AclFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                    if (view != null) view.acl = ownerOnly(setOf(view.owner), directory = false)
+                }
             }
             try {
                 Files.write(tmp.toPath(), data)

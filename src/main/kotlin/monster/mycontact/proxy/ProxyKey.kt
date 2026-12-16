@@ -92,7 +92,10 @@ class Account(val server: Server, val ctx: Ctx, val scope: String = READ) {
             val accountKey = key.openWrap(r.getString("wrap"))
             val keys = AccountFlows.openDecryptOnly(r.getString("userid"), accountKey, key.openDk(r.getString("dk")), r.getString("publicKey"))
             val scope = if (r.optString("scope") == OWN) OWN else READ
-            return Ctx(t, keys, acting = READ_ONLY) to scope
+            // fetch: the public route that says whose data request an inbox event answers (inbox rules, `shared`);
+            // over a stand-in without it such events are left for a client that can ask
+            val fetch: ((String) -> ByteArray)? = (t as? Server)?.let { server -> { path -> server.get(path) } }
+            return Ctx(t, keys, acting = READ_ONLY, fetch = fetch) to scope
         }
     }
 }

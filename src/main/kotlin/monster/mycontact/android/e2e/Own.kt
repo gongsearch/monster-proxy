@@ -267,9 +267,35 @@ object Own {
         if (b != null) booksSeen[c.userId + "/" + id] = b else booksSeen.remove(c.userId + "/" + id)
     }
 
+    private const val MAX_PAGES = 4000
+
+    /**
+     * The own contacts of a sync come in pages (4 MiB of sealed data each): an answer with ownMore is followed by
+     * calls with the same cursor as sent before, no mailboxes and ownAfter, until one has no ownMore. Returns the
+     * first answer with the ownUpserts and ownDeletes of all pages (its cursor is the one to keep); a full sync is
+     * complete only with the last page, so nothing is handed on before. cursor: what the first call sent.
+     */
+    fun withAllPages(c: Ctx, cursor: Any?, first: JSONObject): JSONObject {
+        var more = Json.str(first, "ownMore") ?: return first
+        val upserts = first.optJSONArray("ownUpserts") ?: JSONArray().also { first.put("ownUpserts", it) }
+        val deletes = first.optJSONArray("ownDeletes") ?: JSONArray().also { first.put("ownDeletes", it) }
+        var pages = 0
+        while (true) {
+            if (++pages > MAX_PAGES) throw IllegalStateException("too many pages of own contacts")
+            val r = c.v2("sync", JSONObject().put("cursor", cursor ?: JSONObject.NULL).put("mailboxes", JSONArray()).put("ownAfter", more))
+            r.optJSONArray("ownUpserts")?.let { a -> for (i in 0 until a.length()) upserts.put(a.get(i)) }
+            r.optJSONArray("ownDeletes")?.let { a -> for (i in 0 until a.length()) deletes.put(a.get(i)) }
+            val next = Json.str(r, "ownMore") ?: break
+            if (next == more) throw IllegalStateException("the pages of own contacts do not go on") // a server that repeats one would loop
+            more = next
+        }
+        first.remove("ownMore")
+        return first
+    }
+
     /** All own contacts (the full sync's own part). */
     fun rows(c: Ctx): List<Row> {
-        val r = c.v2("sync", JSONObject().put("mailboxes", JSONArray()))
+        val r = withAllPages(c, null, c.v2("sync", JSONObject().put("mailboxes", JSONArray())))
         val out = ArrayList<Row>()
         for (row in Json.objects(r.optJSONArray("ownUpserts"))) {
             try {
@@ -658,9 +684,12 @@ object Own {
         val photo = body.opt("photo")
         if (photo is String) {
             if (contact.has("lk")) throw refuse(400, "invalid_contact")
-            val data = try { B64.dec(photo) } catch (e: IllegalArgumentException) { ByteArray(0) }
-            if (data.isEmpty() || data.size > Photos.MAX_BYTES) throw refuse(415, "unsupported_image")
-            stored = Photos.storePhoto(c, data, if (body.optString("photoType") == "image/png") "image/png" else "image/jpeg")
+            val given = try { B64.dec(photo) } catch (e: IllegalArgumentException) { ByteArray(0) }
+            if (given.isEmpty() || given.size > Photos.MAX_BYTES) throw refuse(415, "unsupported_image")
+            // drawn anew here, whoever the caller is: no metadata, 720 pixels at most (W19)
+            val data = Photos.stripped(given, 720)
+            if (data.size > Photos.MAX_BYTES) throw refuse(415, "unsupported_image")
+            stored = Photos.storePhoto(c, data, if (Photos.stripper == null && body.optString("photoType") == "image/png") "image/png" else "image/jpeg")
             contact.put("ph", stored)
         } else if (body.has("photo") && photo == JSONObject.NULL) contact.remove("ph")
         else if (!contact.has("ph") && !contact.has("lk")) {

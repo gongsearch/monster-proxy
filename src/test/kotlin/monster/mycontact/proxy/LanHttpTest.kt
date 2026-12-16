@@ -24,8 +24,63 @@ class LanHttpTest {
 
     private fun basic(pw: String, user: String = "monster") = "Basic " + Base64.getEncoder().encodeToString("$user:$pw".toByteArray())
 
-    private fun req(path: String, from: InetAddress, auth: String?, host: String? = "127.0.0.1:8380", method: String = "PROPFIND") =
-        http.route(CardDav.Request(method, path, listOfNotNull(host?.let { "Host" to it }, auth?.let { "Authorization" to it }, "Depth" to "0").toMap(), ""), null, from)
+    /** [secure]: over HTTPS (the LAN's port 8443); the plain port otherwise. */
+    private fun req(path: String, from: InetAddress, auth: String?, host: String? = "127.0.0.1:8380", method: String = "PROPFIND", secure: Boolean = true) =
+        http.route(CardDav.Request(method, path, listOfNotNull(host?.let { "Host" to it }, auth?.let { "Authorization" to it }, "Depth" to "0").toMap(), ""), null, from, secure)
+
+    /** Security review M24: device passwords from the LAN need LAN mode, and on the plain port its plain switch; the Host header decides nothing. */
+    @Test
+    fun devicePasswordsFollowTheLanSwitch() {
+        val (_, pw) = devices.add("Phone")
+        val a = basic(pw)
+        // LAN mode off (a listener may still be bound elsewhere: a non-loopback --listen, switched off later)
+        assertEquals(401, req("/dav/", phone, a, "127.0.0.1:8380", secure = false).status)
+        assertEquals(401, req("/dav/", phone, a, "localhost:8380", secure = false).status)
+        assertEquals(401, req("/dav/", phone, a, "127.0.0.1:8443", secure = true).status)
+        assertEquals(207, req("/dav/", local, a, secure = false).status)
+        // LAN mode on, the plain port not switched on for the LAN: HTTPS only
+        lan = LanSettings(enabled = true)
+        assertEquals(207, req("/dav/", phone, a, "$lanIp:8443", secure = true).status)
+        assertEquals(401, req("/dav/", phone, a, "$lanIp:8380", secure = false).status)
+        assertEquals(401, req("/dav/", phone, a, "127.0.0.1:8380", secure = false).status)
+        assertEquals(207, req("/dav/", local, a, secure = false).status)
+        // plain HTTP switched on for the LAN
+        lan = LanSettings(enabled = true, plainHttp = true)
+        assertEquals(207, req("/dav/", phone, a, "$lanIp:8380", secure = false).status)
+        // LDAP likewise
+        assertFalse(access.deviceAllowed(phone, Access.Channel.PLAIN_LDAP))
+        assertTrue(access.deviceAllowed(phone, Access.Channel.TLS))
+        lan = LanSettings(enabled = true, plainLdap = true)
+        assertTrue(access.deviceAllowed(phone, Access.Channel.PLAIN_LDAP))
+        assertFalse(access.deviceAllowed(phone, Access.Channel.PLAIN_HTTP))
+        lan = LanSettings()
+        assertFalse(access.deviceAllowed(phone, Access.Channel.TLS))
+        assertTrue(access.deviceAllowed(local, Access.Channel.PLAIN_LDAP))
+        // failed that way, it counts for the limiter like any wrong password
+        repeat(Limiter.MAX_FAILURES) { req("/dav/", other, a, "127.0.0.1:8380", secure = false) }
+        assertEquals(429, req("/dav/", other, a, "127.0.0.1:8380", secure = false).status)
+    }
+
+    /** Security review M11: an oversized PUT tells nothing about the password that the limiter does not count. */
+    @Test
+    fun oversizedPutCountsAsLogin() {
+        lan = LanSettings(enabled = true)
+        val (_, pw) = devices.add("Phone")
+        val path = CardDav.HOME + "own/x.vcf"
+        // a wrong password: the small cap, 401 and a counted failure (not 413)
+        assertTrue(http.bodyCap("PUT", path, basic("wrong"), other, true) < http.bodyCap("PUT", path, basic(pw), other, true))
+        repeat(Limiter.MAX_FAILURES) { assertEquals(401, http.oversized("PUT", path, basic("guess$it"), other, true).status) }
+        // blocked now: the right password is not even looked at, the cap and the answer are the same for both
+        assertEquals(http.bodyCap("PUT", path, basic("wrong"), other, true), http.bodyCap("PUT", path, basic(pw), other, true))
+        assertEquals(429, http.oversized("PUT", path, basic(pw), other, true).status)
+        assertEquals(429, http.oversized("PUT", path, basic("wrong"), other, true).status)
+        // another address: the right password and a body over the large cap is just too large; no credentials do not count
+        assertEquals(413, http.oversized("PUT", path, basic(pw), phone, true).status)
+        repeat(50) { assertEquals(401, http.oversized("PUT", path, null, phone, true).status) }
+        assertEquals(413, http.oversized("PUT", path, basic(pw), phone, true).status)
+        // other requests: too large, whoever asks
+        assertEquals(413, http.oversized("PROPFIND", "/dav/", basic("wrong"), phone, true).status)
+    }
 
     @Test
     fun hostCheckWithoutLan() {

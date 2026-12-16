@@ -34,7 +34,7 @@ class Server(baseUrl: String) : Transport {
         val request = builder(path).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build()
         val text = String(send(request, MAX_JSON), Charsets.UTF_8)
-        return if (text.isBlank()) JSONObject() else JSONObject(text)
+        return if (text.isBlank()) JSONObject() else monster.mycontact.android.e2e.Json.parse(text)
     }
 
     /** A GET on the session (sealed photo blobs). */
@@ -80,7 +80,7 @@ class Server(baseUrl: String) : Transport {
             val status = response.status
             if (status >= 400) {
                 val text = String(response.body, Charsets.UTF_8)
-                val json = try { JSONObject(text) } catch (e: JSONException) { null }
+                val json = try { monster.mycontact.android.e2e.Json.parse(text) } catch (e: JSONException) { null }
                 throw ApiException(status, json?.optString("error")?.ifEmpty { null }, json)
             }
             return response.body
