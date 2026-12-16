@@ -60,7 +60,7 @@ class CompanyWorld : AutoCloseable {
     private val sharing = linkedSetOf(anna.id, bob.id)
 
     @Volatile var revoked = false
-    val calls = java.util.Collections.synchronizedList(ArrayList<String>())
+    val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private var listData: String = ""
     private var listVersion = 1L

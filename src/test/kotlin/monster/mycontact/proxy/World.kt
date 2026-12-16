@@ -70,7 +70,7 @@ class World : AutoCloseable {
         ownId to JSONObject().put("n", JSONObject().put("g", "Olga").put("f", "Own")).put("p", JSONArray().put(JSONObject().put("t", "Home").put("n", "040 5550999"))),
         linkedId to JSONObject().put("lk", "").put("nt", "met at the fair").put("p", JSONArray().put(JSONObject().put("t", "Work").put("n", "+49 40 777777"))),
     )
-    val calls = ArrayList<String>()
+    val calls = java.util.concurrent.CopyOnWriteArrayList<String>() // read by tests while the proxy's threads still add
     val listVersion = 1L
     /** The key's scope ("read" or "own"), as the login answers it. */
     var scope = "read"
