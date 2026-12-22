@@ -170,8 +170,12 @@ class LdapTest {
                 repeat(Ldap.PER_LOOPBACK + 6) {
                     java.net.Socket("127.0.0.1", port).use { s ->
                         s.soTimeout = 5000
-                        s.getOutputStream().write(nestedSearch(depth))
-                        s.getOutputStream().flush()
+                        try {
+                            s.getOutputStream().write(nestedSearch(depth))
+                            s.getOutputStream().flush()
+                        } catch (_: java.net.SocketException) {
+                            return@use // closed by the proxy while the message was still going out (macOS says so here)
+                        }
                         val buf = ByteArray(4096)
                         // an answer (refused: not bound) or the end of the stream; never a hang until the idle timeout
                         try {
