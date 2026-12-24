@@ -24,6 +24,8 @@ object Own {
     const val MAX_BOOK_NAME = 64
     private const val MAX_ENTRIES = 50
     private const val CHANGED = 5
+    private const val MAX_HIDDEN = 200
+    private const val MAX_HIDDEN_VALUE = 800
     private const val TAG = "e2e.Own"
 
     private val LISTS: Map<String, Map<String, Int>> = linkedMapOf(
@@ -163,6 +165,17 @@ object Own {
         if (lk != null && lk != JSONObject.NULL) {
             if (lk !is String || !UUID_RE.matches(lk)) return null
             result.put("lk", lk.lowercase())
+        }
+        // the shared entries the user does not want to see (OwnMerge.shown): only with a link, invalid ones are left out
+        if (result.has("lk")) {
+            val hd = ArrayList<JSONObject>()
+            for (h in Json.objects(contact.optJSONArray("hd")).take(MAX_HIDDEN)) {
+                val l = h.opt("l") as? String ?: continue
+                val v = text(h.opt("v"), MAX_HIDDEN_VALUE, false) ?: continue
+                if (v.isNotEmpty() && l in monster.mycontact.android.sync.OwnMerge.HIDEABLE && hd.none { it.optString("l") == l && it.optString("v") == v })
+                    hd += JSONObject().put("l", l).put("v", v)
+            }
+            if (hd.isNotEmpty()) result.put("hd", Json.array(hd))
         }
         // additions to a received contact show that contact's photo; an invalid reference is left out
         if (!result.has("lk")) cleanPhoto(contact.opt("ph"))?.let { result.put("ph", it) }

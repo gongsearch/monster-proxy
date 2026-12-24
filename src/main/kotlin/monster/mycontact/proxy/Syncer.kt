@@ -128,7 +128,7 @@ object Syncer {
                 val e = Json.copy(extra)
                 e.remove("lk")
                 e.remove("ph") // additions have no photo of their own: the received contact's shows
-                contact = OwnMerge.mergeInto(contact, e)
+                contact = OwnMerge.withAdditions(contact, e) // with what the user changed or hid for themselves
             }
             cards.add(Card(name, "mycontact-r-$owner", contact, photo(x.photo), ids, ids.map { bookName.getValue(it) }))
         }
